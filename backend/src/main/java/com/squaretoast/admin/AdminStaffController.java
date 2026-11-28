@@ -105,6 +105,9 @@ class AdminStaffController {
         RoleRow role = ownRole(admin, roleId).orElseThrow(AdminDenied::notFound);
         access.requireOwnScope(admin, kind, scopeId);
         requireMayHandOut(admin, role, kind, scopeId);
+        if (kind == ScopeKind.GROUP && access.groupArchived(scopeId)) {
+            throw AdminDenied.conflict(); // an archived group takes no new grants
+        }
 
         UUID id = UUID.randomUUID();
         int inserted = db.sql("""

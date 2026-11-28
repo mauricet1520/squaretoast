@@ -52,10 +52,16 @@ class AdminAccess {
                 .list();
     }
 
-    /** The groups a location belongs to. */
+    /** The live groups a location belongs to. An archived group no longer carries its grants to its locations (B4). */
     Set<UUID> groupsOf(UUID locationId) {
-        return new HashSet<>(db.sql("select group_id from location_group_member where location_id = ?")
+        return new HashSet<>(db.sql("""
+                select m.group_id from location_group_member m join location_group g on g.id = m.group_id
+                where m.location_id = ? and g.archived_at is null""")
                 .params(locationId).query(UUID.class).list());
+    }
+
+    boolean groupArchived(UUID groupId) {
+        return exists("select count(*) from location_group where id = ? and archived_at is not null", groupId);
     }
 
     /** 404 unless the scope exists inside the caller's merchant. */

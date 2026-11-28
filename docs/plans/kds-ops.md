@@ -262,3 +262,42 @@ Order: K1 → K2 → K3 → K4 → K5 → K6 → K7 → K8 → K9 → K10. K1 an
    hub time and hub seq; cloud keeps both on resync.
 5. ESC/POS printer models vary; start with Epson TM-T88/TM-U220 (impact for hot lines) command set.
 6. Bump bars: support USB HID keyboard-mode bars only; no vendor drivers (no hardware lock-in).
+
+## 10. Results
+
+### 10.1 K1 — ticket timers (done 2026-11-27)
+
+Commits bb2df24 (RED), 40b366e, 24ad982, 0c15d1a (RED), 86d2dfa. `course.fired_at` (V8, backfilled from
+`course_transition`), `kds_alert_policy` (one location default, per-station overrides, `late > warn`),
+`GET /kds/settings`, `serverTime` on the board. Web: `timers.ts` (skew, age bands, m:ss, late bell that stays quiet
+when the timers themselves change). 197 backend ITs and 78 web tests pass. Changes from the plan: `serverTime` is
+a board field, not the `Date` header (easier to test). The board N+1 (`withLines` per ticket) is not fixed yet;
+it moves to K3, which rewrites that query anyway.
+
+### 10.2 K2 — what exploring found, and the revised slice (pending approval)
+
+The plan assumed the hub only lacked ticket lines. It is worse:
+- **Nothing fills the hub board.** `CourseBoard.register` is never called outside tests. POS fires go to Room and
+  the outbox only, so an offline KDS shows no tickets at all.
+- **Room lacks kitchen data.** `order_line` has name and qty, but no modifier names (option IDs live only in the
+  outbox JSON) and no station (`menu_item` in Room has none).
+
+Revised K2, split so each part is small:
+
+**K2a — the hub carries full tickets (hub + web; no Room schema change).**
+- `CourseBoard` holds a `HubTicket` (courseId, orderId, table, courseNo, state, firedAt, lines[lineId, name, qty,
+  station=null, modifiers]) instead of a bare state. `firedAt` = hub clock at first FIRE, kept on UNFIRE→FIRE.
+- The SSE `course` event and the transition reply carry `{hubSeq, ...ticket}`: the same JSON shape as the cloud
+  `Ticket`, so the web KDS has one code path (the hub branch stops blanking lines).
+- A small `KitchenFeed` interface that `OrderRepository` calls after its Room transaction commits: `placed(ticket
+  per course)` and `moved(courseId, state)`. The hub runtime implements it. Modifier names come from Room's
+  `modifier_option` table by the option IDs the POS already has at `placeOrder` time.
+- RED tests: `HubServerTest` — a registered ticket streams with lines, modifiers, table and firedAt; firedAt survives
+  UNFIRE→FIRE; snapshot equals live shape. `OrderRepository` test — placing an order feeds one ticket per course,
+  a fire feeds a move, a rolled-back transaction feeds nothing. Web `stream`/`board` test — a hub event becomes a full
+  ticket.
+- Known limit: the hub board is in memory, so a hub restart mid-outage empties it until K2b.
+
+**K2b — rebuild the board from Room (needs the POS-UI session).** Room migration: `order_line_option(lineId, name)`
+and `menu_item.station`, filled by `placeOrder` and `MenuSync`. On hub start, load FIRED/READY courses from Room.
+Room's schema is the POS-UI session's area, so this waits for a hand-over with them.

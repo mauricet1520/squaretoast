@@ -93,6 +93,26 @@ describe('K5 all-day counts', () => {
     expect(counts(allDay(b, null, 'itemModifiers'))).toEqual(['1 Burger (Bacon)', '1 Burger (Bacon, Bacon)']);
   });
 
+  it('K5b: counts held courses apart from fired ones, so the line sees what is coming', () => {
+    const b = fromSnapshot([
+      ticket('c1', 'FIRED', [line('Burger', 2, 'Grill', { task: 'COOKING' })]),
+    ], 1, [
+      ticket('c2', 'HOLD', [line('Burger', 3, 'Grill', { task: 'WAITING' }), line('Fries', 1, 'Fry', { task: 'WAITING' })]),
+      ticket('c3', 'HOLD', [line('Steak', 1, 'Grill')]),
+    ]);
+    const rows = (station: string | null) => allDay(b, station, 'item').map((r) => `${r.name} ${r.qty}/${r.held}`);
+    expect(rows(null)).toEqual(['Burger 2/3', 'Fries 0/1', 'Steak 0/1']); // fired first, then most held, then name
+    expect(rows('Grill')).toEqual(['Burger 2/3', 'Steak 0/1']);
+    expect(rows('Fry')).toEqual(['Fries 0/1']);
+  });
+
+  it('K5b: a held course moves into the fired count when it fires', () => {
+    let b = fromSnapshot([], 1, [ticket('c1', 'HOLD', [line('Burger', 2, 'Grill')])]);
+    expect(allDay(b, null, 'item').map((r) => [r.qty, r.held])).toEqual([[0, 2]]);
+    b = applyEvent(b, 2, ticket('c1', 'FIRED', [line('Burger', 2, 'Grill')]));
+    expect(allDay(b, null, 'item').map((r) => [r.qty, r.held])).toEqual([[2, 0]]);
+  });
+
   it('is empty for an empty board', () => {
     expect(allDay(emptyBoard(), null, 'item')).toEqual([]);
   });

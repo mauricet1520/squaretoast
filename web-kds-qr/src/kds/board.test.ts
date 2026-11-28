@@ -54,6 +54,31 @@ describe('KDS board', () => {
   });
 });
 
+describe('held courses (K5b)', () => {
+  it('keeps held courses apart from the tickets', () => {
+    const b = fromSnapshot([ticket('c1', 'FIRED')], 3, [ticket('c2', 'HOLD'), ticket('c3', 'FIRED')]);
+    expect(ticketsFor(b, null).map((t) => t.courseId)).toEqual(['c1']);
+    expect([...b.held.keys()]).toEqual(['c2']); // only HOLD belongs in the held list
+    expect(emptyBoard().held.size).toBe(0);
+  });
+
+  it('moves a course between held and the tickets as it is fired, held again, or served', () => {
+    let b = applyEvent(emptyBoard(), 1, ticket('c1', 'HOLD'));
+    expect(b.held.has('c1')).toBe(true);
+    expect(ticketsFor(b, null)).toEqual([]);
+    b = applyEvent(b, 2, ticket('c1', 'FIRED'));
+    expect(b.held.has('c1')).toBe(false);
+    expect(ticketsFor(b, null)).toHaveLength(1);
+    b = applyEvent(b, 3, ticket('c1', 'HOLD')); // unfired
+    expect(b.held.has('c1')).toBe(true);
+    expect(ticketsFor(b, null)).toEqual([]);
+    b = applyEvent(b, 4, ticket('c1', 'SERVED'));
+    expect(b.held.size).toBe(0);
+    b = applyEvent(b, 3, ticket('c9', 'HOLD')); // a replay changes nothing
+    expect(b.held.size).toBe(0);
+  });
+});
+
 describe('stations and expo (K3)', () => {
   const burger = (grill: TaskState, pass: TaskState): Ticket => ({
     courseId: 'c1', orderId: 'o1', table: 'T4', courseNo: 1, state: 'FIRED', firedAt: null,

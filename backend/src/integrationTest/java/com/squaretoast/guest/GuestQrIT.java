@@ -230,6 +230,15 @@ class GuestQrIT {
     }
 
     @Test
+    void aGuestOrderIsNotHeldKitchenWorkUntilStaffAcceptIt() {
+        Device kds = d.enrolledDevice(loc);
+        UUID order = order(1);
+        assertThat(body(d.board(kds.token())).get("held")).isEmpty();
+        assertThat(d.commit(pos.token(), order).statusCode()).isEqualTo(200);
+        assertThat(body(d.board(kds.token())).get("held")).hasSize(1);
+    }
+
+    @Test
     void theBillShowsWhatTheCheckOwesOnceStaffAcceptTheOrder() {
         UUID order = order(2, cheddar);
         assertThat(body(d.guestChecks(qr)).get("checks")).isEmpty();

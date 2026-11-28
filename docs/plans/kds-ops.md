@@ -406,6 +406,24 @@ in `allday.ts`, a pure function of the board, so every stream event updates it w
 separate list so they never render as tickets; the web board keeps them in their own map from `course` events, and
 all-day shows "fired / held" per row. RED: a `KdsIT` case for the held list, and web tests for the split.
 
+**K5b detail (started 2026-11-28 on the user's go-ahead).**
+1. `KdsTickets.held(location)`: HOLD courses of committed or closed orders (not a guest order still waiting for
+   staff, not a voided one), by order commit time then course number, same 200 cap; built through the batched
+   `withLines`. `BoardView` gains `held`.
+2. **A new order reaches the screens.** Today a POS order makes no `course` event until it fires, so a screen would
+   only learn of held work on its next board fetch. `OrderCommitService.commit` now publishes one `course` event per
+   course after its existing events, so the guest-accept `order` event still comes first.
+3. Web: `Board.held` is a second map; `applyEvent` puts a HOLD ticket there and takes it off the tickets, and the
+   reverse on fire; anything else leaves both. `AllDayRow.held` counts held lines with the same station rule. Sort:
+   fired count, then held count, then name. The panel shows "2 Burger · 3 held".
+4. Known gap (not new): a voided order sends no `course` event, so its courses stay on open screens until the next
+   board fetch.
+
+**RED tests (K5b)** — `KdsIT`: held list on the board (order, state, lines, location scoping), fire moves a course out
+of it, a void empties it, a new order's held course reaches the stream. `GuestQrIT`: a guest order is not held work
+until accepted. Web: `board.test.ts` held map in snapshot and events; `allday.test.ts` fired/held counts per station
+and a held course moving into the fired count.
+
 **RED tests first (K5a)** — `allday.test.ts`: totals across fired tickets without ready ones; station filter and
 bumped work; expo rule; modifier grouping regardless of pick order; a served event drops the count; empty board.
 

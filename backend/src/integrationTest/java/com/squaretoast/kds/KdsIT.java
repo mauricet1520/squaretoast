@@ -100,6 +100,51 @@ class KdsIT {
     }
 
     @Test
+    void heldCoursesComeInTheirOwnListSoAllDayCanCountThemWithoutShowingTickets() {
+        JsonNode board = body(d.board(kds.token()));
+        assertThat(board.get("tickets")).isEmpty();
+        JsonNode held = board.get("held");
+        assertThat(held).hasSize(2);
+        assertThat(held.get(0).get("courseId").asString()).isEqualTo(mains.toString()); // course 1 first
+        assertThat(held.get(0).get("state").asString()).isEqualTo("HOLD");
+        assertThat(held.get(0).get("lines").get(0).get("name").asString()).isEqualTo("Burger");
+        assertThat(held.get(0).get("lines").get(0).get("qty").asInt()).isEqualTo(2);
+        assertThat(held.get(1).get("courseId").asString()).isEqualTo(sides.toString());
+
+        d.transition(kds.token(), mains, "FIRE", "HOLD");
+        board = body(d.board(kds.token()));
+        assertThat(board.get("tickets")).hasSize(1);
+        assertThat(board.get("held")).hasSize(1);
+        assertThat(board.get("held").get(0).get("courseId").asString()).isEqualTo(sides.toString());
+
+        Device elsewhere = d.enrolledDevice(m.location());
+        assertThat(body(d.board(elsewhere.token())).get("held")).isEmpty();
+    }
+
+    @Test
+    void aNewOrderSendsItsHeldCoursesToKitchenScreens() throws Exception {
+        try (SseClient stream = SseClient.open(d.kdsStreamUrl(d.streamTicket(kds.token()), null), null)) {
+            UUID next = UUID.randomUUID();
+            UUID nextMains = UUID.randomUUID();
+            d.sync(pos.token(), List.of(d.orderPlaced(UUID.randomUUID(), next, loc, Map.of(1, nextMains),
+                    List.of(new Line(burger, 1, 1, 3, 1500)))));
+            SseClient.Event e = stream.next(WAIT);
+            while (!e.name().equals("course")) { // stock updates may come first
+                e = stream.next(WAIT);
+            }
+            assertThat(e.data().get("courseId").asString()).isEqualTo(nextMains.toString());
+            assertThat(e.data().get("state").asString()).isEqualTo("HOLD");
+            assertThat(e.data().get("lines").get(0).get("qty").asInt()).isEqualTo(3);
+        }
+    }
+
+    @Test
+    void aVoidedOrdersHeldCoursesLeaveTheHeldList() {
+        m.exec("update orders set status = 'VOID' where id = ?", order);
+        assertThat(body(d.board(kds.token())).get("held")).isEmpty();
+    }
+
+    @Test
     void transitionsAreReversibleAndReachTheKdsStreamWithTheWholeTicket() throws Exception {
         try (SseClient stream = SseClient.open(d.kdsStreamUrl(d.streamTicket(kds.token()), null), null)) {
             assertThat(stream.status()).isEqualTo(200);

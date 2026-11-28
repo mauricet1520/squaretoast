@@ -398,7 +398,8 @@ in `allday.ts`, a pure function of the board, so every stream event updates it w
    station is `DONE`. Expo counts every line except one whose station tasks are all `DONE`; a line with no tasks counts.
 3. `groupBy: 'item'` keys by name; `'itemModifiers'` by name plus the sorted modifier names.
 4. Sorted most first, then by name, then plain before modified.
-5. Web: an "All day" toggle in the header shows a side rail with the counts for the current station; the choice of
+5. Web: an "All day" toggle in the header shows a panel above the tickets (wrapping rows, so it fits a tablet and a
+   wall screen; a true side rail waits for K6 layouts) with the counts for the current station; the choice of
    grouping is a second toggle. Text sizes match the ticket lines; no colour-only meaning.
 
 **K5b (next slice, needs the server):** held courses. `GET /kds/board` gains `held` tickets (HOLD courses) as a

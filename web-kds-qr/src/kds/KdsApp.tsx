@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, call, store } from '../shared/api';
 import { type CourseAction, type CourseState } from '../shared/course';
+import { allDay, type AllDayGroup } from './allday';
 import { Bell } from './bell';
 import { applyEvent, emptyBoard, fromSnapshot, sortForBoard, stationChips, stationWork, ticketsFor, type Allergen, type Board, type Highlight, type Ticket, type TicketLine } from './board';
 import { firstFire, fromHubEvent, type HubEvent } from './hub';
@@ -116,6 +117,8 @@ function Enroll({ onEnrolled }: { onEnrolled: (token: string) => void }) {
 function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void }) {
   const [board, setBoard] = useState<Board>(emptyBoard);
   const [station, setStation] = useState<string | null>(null);
+  const [allDayOn, setAllDayOn] = useState(false);
+  const [allDayGroup, setAllDayGroup] = useState<AllDayGroup>('item');
   const [connected, setConnected] = useState(false);
   const [awaiting, setAwaiting] = useState<string[]>([]);
   const bell = useMemo(() => new Bell(() => new AudioContext()), []);
@@ -276,6 +279,7 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
             {stations.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
         </label>
+        <button aria-pressed={allDayOn} onClick={() => setAllDayOn((v) => !v)}>All day</button>
         {!shiftStarted && (
           <button onClick={async () => { await bell.unlock(); setShiftStarted(bell.unlocked); }}>Start shift (enable sound)</button>
         )}
@@ -285,6 +289,30 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
           {awaiting.length} guest order{awaiting.length === 1 ? '' : 's'} waiting for staff to accept on the POS.
           <button class="link" onClick={() => setAwaiting([])}>Dismiss</button>
         </p>
+      )}
+      {allDayOn && (
+        <aside class="allday" aria-label={`All day${station === null ? '' : ` at ${station}`}`}>
+          <div class="allday-head">
+            <h2>All day</h2>
+            <button aria-pressed={allDayGroup === 'itemModifiers'}
+              onClick={() => setAllDayGroup((g) => (g === 'item' ? 'itemModifiers' : 'item'))}>
+              {allDayGroup === 'item' ? 'Split by modifiers' : 'Items only'}
+            </button>
+          </div>
+          {(() => {
+            const rows = allDay(board, station, allDayGroup);
+            return rows.length === 0 ? <p class="muted">Nothing cooking.</p> : (
+              <ul>
+                {rows.map((r) => (
+                  <li key={r.key}>
+                    <span class="qty">{r.qty}</span> {r.name}
+                    {r.modifiers.length > 0 && <div class="mods">{r.modifiers.join(', ')}</div>}
+                  </li>
+                ))}
+              </ul>
+            );
+          })()}
+        </aside>
       )}
       {tickets.length === 0 ? (
         <p class="empty">No tickets.</p>

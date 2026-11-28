@@ -36,6 +36,21 @@ final class AdminDenied extends RuntimeException {
         return new AdminDenied(HttpStatus.BAD_REQUEST);
     }
 
+    /** Well-formed, but not possible here (e.g. pricing an item where it is not sold, or in another currency). */
+    static AdminDenied unprocessable() {
+        return new AdminDenied(HttpStatus.UNPROCESSABLE_CONTENT);
+    }
+
+    /** {@code If-Match} names an older version. */
+    static AdminDenied preconditionFailed() {
+        return new AdminDenied(HttpStatus.PRECONDITION_FAILED);
+    }
+
+    /** An edit sent without {@code If-Match}. */
+    static AdminDenied preconditionRequired() {
+        return new AdminDenied(HttpStatus.PRECONDITION_REQUIRED);
+    }
+
     @RestControllerAdvice(basePackageClasses = AdminDenied.class)
     static final class Handler {
         @ExceptionHandler(AdminDenied.class)

@@ -238,7 +238,7 @@ class CatalogItemIT {
         assertThat(setOverride(ownerSession, business, toronto, 100).statusCode()).isEqualTo(422);
         assertThat(a.call("GET", "/admin/catalog/items/" + business + "/prices?locationId=" + toronto, null, ownerSession)
                 .statusCode()).isEqualTo(422);
-        assertThat(a.count("select count(*) from catalog_price_override")).isZero();
+        assertThat(a.count("select count(*) from catalog_price_override o join catalog_item i on i.id = o.item_id where i.merchant_id = ?", merchant)).isZero();
     }
 
     @Test

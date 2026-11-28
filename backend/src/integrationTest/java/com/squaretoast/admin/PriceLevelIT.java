@@ -152,6 +152,6 @@ class PriceLevelIT {
         assertThat(assign(s, otherLocation, airport).statusCode()).isEqualTo(404);
         assertThat(assign(ownerSession, otherLocation, airport).statusCode()).isEqualTo(404);
         assertThat(a.call("GET", "/admin/price-levels", null, s).body()).doesNotContain(airport.toString());
-        assertThat(a.count("select count(*) from location where price_level_id is not null")).isZero();
+        assertThat(a.count("select count(*) from location where price_level_id is not null and merchant_id in (?, ?)", merchant, other)).isZero();
     }
 }

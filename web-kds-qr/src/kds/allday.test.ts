@@ -62,6 +62,37 @@ describe('K5 all-day counts', () => {
     expect(counts(allDay(b, null, 'item'))).toEqual(['1 Burger']);
   });
 
+  it('on a station screen counts lines with no tasks by their station (LAN hub tickets), and waiting work', () => {
+    const b = fromSnapshot([
+      ticket('c1', 'FIRED', [line('Burger', 2, 'Grill'), line('Fries', 1, 'Fry'), line('Steak', 1, 'Grill', { task: 'WAITING' })]),
+    ], 1);
+    expect(counts(allDay(b, 'Grill', 'item'))).toEqual(['2 Burger', '1 Steak']);
+  });
+
+  it('judges a line cooked at several stations by each station, and on expo by all of them', () => {
+    const combo: TicketLine = {
+      lineId: 'combo', name: 'Combo', qty: 1, station: 'Grill', modifiers: [],
+      tasks: [{ stationId: 's-Grill', station: 'Grill', state: 'DONE' }, { stationId: 's-Fry', station: 'Fry', state: 'COOKING' }],
+    };
+    const b = fromSnapshot([ticket('c1', 'FIRED', [combo])], 1);
+    expect(counts(allDay(b, 'Grill', 'item'))).toEqual([]);
+    expect(counts(allDay(b, 'Fry', 'item'))).toEqual(['1 Combo']); // its task is there, though its home station is Grill
+    expect(counts(allDay(b, null, 'item'))).toEqual(['1 Combo']);
+    expect(counts(allDay(b, 'Cold', 'item'))).toEqual([]);
+  });
+
+  it('leaves out lines with nothing to make, so an empty count reads as nothing cooking', () => {
+    const b = fromSnapshot([ticket('c1', 'FIRED', [line('Burger', 0, 'Grill')])], 1);
+    expect(allDay(b, null, 'item')).toEqual([]);
+  });
+
+  it('treats a modifier picked twice as part of the same group each time', () => {
+    const b = fromSnapshot([
+      ticket('c1', 'FIRED', [line('Burger', 1, 'Grill', { modifiers: ['Bacon', 'Bacon'] }), line('Burger', 1, 'Grill', { modifiers: ['Bacon'] })]),
+    ], 1);
+    expect(counts(allDay(b, null, 'itemModifiers'))).toEqual(['1 Burger (Bacon)', '1 Burger (Bacon, Bacon)']);
+  });
+
   it('is empty for an empty board', () => {
     expect(allDay(emptyBoard(), null, 'item')).toEqual([]);
   });

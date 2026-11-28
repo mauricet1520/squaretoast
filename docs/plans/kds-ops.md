@@ -388,3 +388,22 @@ uses the same path with a list of one. Output shape and order do not change. No 
 **RED tests first** — `BoardQueryCountIT` (counts statements through a wrapping `DataSource`): the board for 1 ticket
 and for 20 tickets runs the same number of queries, at most 5; batched lines, options, allergens and tasks stay on their
 own ticket. Existing `KdsIT`, `KitchenTaskIT` and `KitchenFlagsIT` pin the shape.
+
+### 10.6 K5 — all-day counts (started 2026-11-28 on the user's go-ahead)
+
+Split in two so each half is thin. **K5a (this slice, web only, no server change):** `allDay(board, station, groupBy)`
+in `allday.ts`, a pure function of the board, so every stream event updates it with no refetch.
+1. Counts `qty` of lines on **fired** courses; ready courses are cooked and left out.
+2. A station screen counts only its lines (same rule as `ticketsFor`) and leaves out a line once its task at that
+   station is `DONE`. Expo counts every line except one whose station tasks are all `DONE`; a line with no tasks counts.
+3. `groupBy: 'item'` keys by name; `'itemModifiers'` by name plus the sorted modifier names.
+4. Sorted most first, then by name, then plain before modified.
+5. Web: an "All day" toggle in the header shows a side rail with the counts for the current station; the choice of
+   grouping is a second toggle. Text sizes match the ticket lines; no colour-only meaning.
+
+**K5b (next slice, needs the server):** held courses. `GET /kds/board` gains `held` tickets (HOLD courses) as a
+separate list so they never render as tickets; the web board keeps them in their own map from `course` events, and
+all-day shows "fired / held" per row. RED: a `KdsIT` case for the held list, and web tests for the split.
+
+**RED tests first (K5a)** — `allday.test.ts`: totals across fired tickets without ready ones; station filter and
+bumped work; expo rule; modifier grouping regardless of pick order; a served event drops the count; empty board.

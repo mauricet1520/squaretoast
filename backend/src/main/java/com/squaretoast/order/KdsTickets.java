@@ -2,10 +2,13 @@ package com.squaretoast.order;
 
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -66,14 +69,15 @@ public class KdsTickets {
 
     /** Fired and ready courses at {@code location}, in the order they were first fired. */
     public List<Ticket> board(UUID location) {
-        return db.sql(HEAD + """
+        List<Head> heads = db.sql(HEAD + """
                 where o.location_id = ? and o.status <> 'VOID' and c.state in ('FIRE', 'PREPPING', 'READY')
                 order by (select min(x.seq) from course_transition x where x.course_id = c.id and x.to_state = 'FIRE')
                          nulls last, c.id
                 limit ?""")
                 .params(location, MAX_BOARD)
                 .query((rs, n) -> head(rs))
-                .list().stream().map(this::withLines).toList();
+                .list();
+        return withLines(heads);
     }
 
     private static Head head(java.sql.ResultSet rs) throws java.sql.SQLException {
@@ -84,59 +88,83 @@ public class KdsTickets {
     }
 
     private Ticket withLines(Head h) {
-        Map<UUID, List<Option>> options = new LinkedHashMap<>();
+        return withLines(List.of(h)).get(0);
+    }
+
+    /**
+     * Builds every ticket with one query each for options, allergens, tasks and lines, whatever the number of
+     * courses, so a 200-ticket board costs 5 queries, not 801. Rows are grouped by line or course in Java.
+     */
+    private List<Ticket> withLines(List<Head> heads) {
+        if (heads.isEmpty()) {
+            return List.of();
+        }
+        String[] courses = heads.stream().map(h -> h.courseId().toString()).toArray(String[]::new);
+        Map<UUID, List<Option>> options = new HashMap<>();
         db.sql("""
                 select m.order_line_id, m.name_snapshot, coalesce(o.kds_highlight, 'NONE') as kds_highlight
                 from order_line_modifier m join order_line l on l.id = m.order_line_id
                 left join modifier_option o on o.id = m.modifier_option_id
-                where l.course_id = ? order by m.name_snapshot, m.id""")
-                .params(h.courseId())
+                where l.course_id = any(?::uuid[]) order by m.name_snapshot, m.id""")
+                .params((Object) courses)
                 .query((rs, n) -> options.computeIfAbsent(rs.getObject("order_line_id", UUID.class), k -> new ArrayList<>())
                         .add(new Option(rs.getString("name_snapshot"), rs.getString("kds_highlight"))))
                 .list();
-        Map<UUID, List<Allergen>> allergens = new LinkedHashMap<>();
-        java.util.SortedMap<String, Allergen> courseAllergens = new java.util.TreeMap<>();
+        Map<UUID, List<Allergen>> allergens = new HashMap<>();
+        Map<UUID, SortedMap<String, Allergen>> courseAllergens = new HashMap<>();
         db.sql("""
-                select x.order_line_id, a.code, a.label from order_line_allergen x join allergen a on a.code = x.allergen_code
-                join order_line l on l.id = x.order_line_id where l.course_id = ? order by a.code""")
-                .params(h.courseId())
+                select l.course_id, x.order_line_id, a.code, a.label
+                from order_line_allergen x join allergen a on a.code = x.allergen_code
+                join order_line l on l.id = x.order_line_id where l.course_id = any(?::uuid[]) order by a.code""")
+                .params((Object) courses)
                 .query((rs, n) -> {
                     Allergen a = new Allergen(rs.getString("code"), rs.getString("label"));
-                    courseAllergens.put(a.code(), a);
+                    courseAllergens.computeIfAbsent(rs.getObject("course_id", UUID.class), k -> new TreeMap<>()).put(a.code(), a);
                     return allergens.computeIfAbsent(rs.getObject("order_line_id", UUID.class), k -> new ArrayList<>()).add(a);
                 })
                 .list();
-        Map<UUID, List<Task>> tasks = new LinkedHashMap<>();
-        Map<UUID, Boolean> stationDone = new LinkedHashMap<>(); // station -> all of its tasks on this course are DONE
+        Map<UUID, List<Task>> tasks = new HashMap<>();
+        // course -> station -> all of that station's tasks on the course are DONE
+        Map<UUID, Map<UUID, Boolean>> stationDone = new HashMap<>();
         db.sql("""
-                select t.order_line_id, t.station_id, s.name, t.state
+                select l.course_id, t.order_line_id, t.station_id, s.name, t.state
                 from kitchen_task t join kds_station s on s.id = t.station_id join order_line l on l.id = t.order_line_id
-                where l.course_id = ? order by s.sort_no, s.name, s.id""")
-                .params(h.courseId())
+                where l.course_id = any(?::uuid[]) order by s.sort_no, s.name, s.id""")
+                .params((Object) courses)
                 .query((rs, n) -> {
                     UUID station = rs.getObject("station_id", UUID.class);
                     String state = rs.getString("state");
-                    stationDone.merge(station, "DONE".equals(state), Boolean::logicalAnd);
+                    stationDone.computeIfAbsent(rs.getObject("course_id", UUID.class), k -> new LinkedHashMap<>())
+                            .merge(station, "DONE".equals(state), Boolean::logicalAnd);
                     return tasks.computeIfAbsent(rs.getObject("order_line_id", UUID.class), k -> new ArrayList<>())
                             .add(new Task(station, rs.getString("name"), state));
                 })
                 .list();
-        int done = (int) stationDone.values().stream().filter(Boolean::booleanValue).count();
-        List<Line> lines = db.sql("""
-                select l.id, l.name_snapshot, l.qty, s.name as station, l.kitchen_note
+        Map<UUID, List<Line>> lines = new HashMap<>();
+        db.sql("""
+                select l.course_id, l.id, l.name_snapshot, l.qty, s.name as station, l.kitchen_note
                 from order_line l join menu_item m on m.id = l.menu_item_id left join kds_station s on s.id = m.kds_station_id
-                where l.course_id = ? order by l.name_snapshot, l.id""")
-                .params(h.courseId())
+                where l.course_id = any(?::uuid[]) order by l.name_snapshot, l.id""")
+                .params((Object) courses)
                 .query((rs, n) -> {
                     UUID id = rs.getObject("id", UUID.class);
                     List<Option> opts = List.copyOf(options.getOrDefault(id, List.of()));
-                    return new Line(id, rs.getString("name_snapshot"), rs.getInt("qty"), rs.getString("station"),
-                            opts.stream().map(Option::name).toList(), List.copyOf(tasks.getOrDefault(id, List.of())),
-                            rs.getString("kitchen_note"), List.copyOf(allergens.getOrDefault(id, List.of())), opts);
+                    return lines.computeIfAbsent(rs.getObject("course_id", UUID.class), k -> new ArrayList<>())
+                            .add(new Line(id, rs.getString("name_snapshot"), rs.getInt("qty"), rs.getString("station"),
+                                    opts.stream().map(Option::name).toList(), List.copyOf(tasks.getOrDefault(id, List.of())),
+                                    rs.getString("kitchen_note"), List.copyOf(allergens.getOrDefault(id, List.of())), opts));
                 })
                 .list();
-        return new Ticket(h.courseId(), h.orderId(), h.table(), h.courseNo(), posState(h.state()), h.firedAt(), lines,
-                done, stationDone.size(), h.priority(), List.copyOf(courseAllergens.values()));
+        List<Ticket> out = new ArrayList<>(heads.size());
+        for (Head h : heads) {
+            Map<UUID, Boolean> done = stationDone.getOrDefault(h.courseId(), Map.of());
+            SortedMap<String, Allergen> all = courseAllergens.getOrDefault(h.courseId(), new TreeMap<>());
+            out.add(new Ticket(h.courseId(), h.orderId(), h.table(), h.courseNo(), posState(h.state()), h.firedAt(),
+                    List.copyOf(lines.getOrDefault(h.courseId(), List.of())),
+                    (int) done.values().stream().filter(Boolean::booleanValue).count(), done.size(), h.priority(),
+                    List.copyOf(all.values())));
+        }
+        return out;
     }
 
     static String posState(String dbState) {

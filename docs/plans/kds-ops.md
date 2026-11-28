@@ -301,3 +301,44 @@ Revised K2, split so each part is small:
 **K2b — rebuild the board from Room (needs the POS-UI session).** Room migration: `order_line_option(lineId, name)`
 and `menu_item.station`, filled by `placeOrder` and `MenuSync`. On hub start, load FIRED/READY courses from Room.
 Room's schema is the POS-UI session's area, so this waits for a hand-over with them.
+
+### 10.3 K3 — stations, expo and station bump (detailed draft, pending approval)
+
+Drafted while K2a waits. Cloud only; the hub follows in K2b once it has stations.
+
+**Decisions**
+1. **Tasks are made at commit.** `OrderCommitService.commit` is the one path for POS and guest orders, so it inserts
+   one `kitchen_task` per (line, routed station), state `WAITING`, in the same transaction as the inventory decrement.
+   A line with no routed station gets no task and shows on expo only.
+2. **Course fire drives tasks.** FIRE: the course's `WAITING` tasks become `COOKING`. UNFIRE: `COOKING` back to
+   `WAITING` (K8 adds `fire_at`). Each change appends to `kitchen_task_event`.
+3. **Cooks bump a station's part of a ticket, not single items.** `POST /courses/{id}/stations/{stationId}/bump` and
+   `.../recall`, with `expectedVersion` (the course version). This matches how a grill cook works; item-level bump
+   can follow if operators ask for it.
+4. **The course follows its tasks.** When the last task of a course is DONE, the course goes FIRED→READY in the same
+   transaction (system actor, one `course_transition` row). A station recall on a READY course sends it back to
+   FIRED. An expo bump marks every task DONE, then READY as today.
+5. **Locking:** every task change first takes `select ... for update` on the course row, so two stations bumping at once
+   cannot both miss "last task done". The stale check is the course `version`, as today.
+6. **Station binding is a default, not a wall.** `device.kds_station_id` sets the screen's starting filter. Stations in
+   one location are not a security boundary, so filtering stays client-side (location scoping stays server-side).
+7. **One ticket shape.** `Line` gains `tasks[{station, stationId, state}]`; `Ticket` gains `stationsDone`/`stationsTotal`.
+   `course` events carry it. There is no separate `task` topic in K3: every task change re-publishes the whole ticket,
+   which is small, and the client already handles it.
+8. **Fix the board N+1 here.** `board()` loads heads, lines, modifiers and tasks in four queries total, not 2 per ticket.
+9. **Routing table:** `menu_item_station` (many stations per item), backfilled from `menu_item.kds_station_id`; the old
+   column stays read-only for one release (back-office session told in the hand-over note).
+
+**RED tests first**
+- `KitchenTaskIT`: commit makes one task per (line, station), none for unrouted lines; a rolled-back commit (86'd item)
+  makes none; fire moves tasks to COOKING; two stations bump → course READY exactly once, even when the bumps race
+  (two threads, latch); station recall on READY → FIRED; stale `expectedVersion` → 409; another location's course → 404;
+  no device token → 401; every change appends a `kitchen_task_event`.
+- `KdsTicketsIT`: a 200-course board runs a fixed small number of queries (count via a `DataSource` proxy), and the
+  ticket has tasks and `stationsDone/Total`.
+- `shared-test-vectors/kitchen-task-transitions.json` + Java and TS tests over it (Kotlin joins in K2b).
+- Web `board.test.ts`: the station view shows only lines with a task for that station; expo shows every line with
+  station chips; a bump button acts on the screen's station.
+
+**Performance check:** two-station bump to expo update p95 < 100 ms on LAN (measured in K2b on the hub), and the
+board snapshot for 200 tickets at < 50 ms on the server.

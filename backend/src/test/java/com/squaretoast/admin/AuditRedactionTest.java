@@ -26,6 +26,17 @@ class AuditRedactionTest {
     }
 
     @Test
+    void neverStoresMfaOrRecoveryCodes() {
+        JsonNode in = JSON.readTree("""
+                {"code":"123456","totpCode":"654321","recoveryCodes":["ABCD-EFGH"],"currencyCode":"USD"}""");
+
+        String out = AuditLog.redact(in).toString();
+
+        assertThat(out).doesNotContain("123456", "654321", "ABCD-EFGH");
+        assertThat(out).as("a bare 'code' word inside a longer key is not a secret").contains("\"currencyCode\":\"USD\"");
+    }
+
+    @Test
     void plainValuesPassThrough() {
         assertThat(AuditLog.redact(JSON.readTree("{\"name\":\"Main\",\"spanish\":true}")).toString())
                 .isEqualTo("{\"name\":\"Main\",\"spanish\":true}"); // "pan" inside a longer word is not a card number

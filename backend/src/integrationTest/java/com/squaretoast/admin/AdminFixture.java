@@ -21,7 +21,11 @@ final class AdminFixture {
     static final JsonMapper JSON = JsonMapper.builder().build();
     private static final Pattern COOKIE = Pattern.compile("st_admin=([^;]*)");
 
-    record User(UUID id, UUID merchant, String email, String password) {}
+    /** The same test key as {@code src/integrationTest/resources/application.properties}. */
+    static final MfaCrypto CRYPTO = new MfaCrypto("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", "it1", false);
+
+    /** {@code mfaSecret} is null for a user who never enrolled. */
+    record User(UUID id, UUID merchant, String email, String password, byte @Nullable [] mfaSecret) {}
 
     record Session(String token, String csrf) {}
 
@@ -47,13 +51,68 @@ final class AdminFixture {
         return id;
     }
 
+    /** A back-office user with TOTP enrolled, as every user must be (B1b). */
     User user(UUID merchant) {
+        User u = userWithoutMfa(merchant);
+        byte[] secret = Totp.newSecret();
+        db.sql("update app_user set mfa_secret_enc = ?, mfa_key_id = ?, mfa_enabled_at = now() where id = ?")
+                .params(CRYPTO.seal(secret, MfaCrypto.forUser(u.id())), CRYPTO.keyId(), u.id()).update();
+        return new User(u.id(), merchant, u.email(), u.password(), secret);
+    }
+
+    User userWithoutMfa(UUID merchant) {
         UUID id = UUID.randomUUID();
         String email = "u" + id.toString().substring(0, 8) + "@Example.com";
         String password = "correct horse " + id;
         db.sql("insert into app_user(id, merchant_id, email, display_name, password_hash) values (?, ?, ?, 'Pat', ?)")
                 .params(id, merchant, email, Passwords.hash(password)).update();
-        return new User(id, merchant, email, password);
+        return new User(id, merchant, email, password, null);
+    }
+
+    /** The user's code for the current 30 s step. */
+    static String code(byte[] secret) {
+        return Totp.code(secret, Totp.step(java.time.Instant.now().getEpochSecond()));
+    }
+
+    static String code(User u) {
+        return code(java.util.Objects.requireNonNull(u.mfaSecret()));
+    }
+
+    /** A 6-digit code that is neither the current nor the previous step's. */
+    static String wrongCode(User u) {
+        byte[] s = java.util.Objects.requireNonNull(u.mfaSecret());
+        long step = Totp.step(java.time.Instant.now().getEpochSecond());
+        for (int i = 0; ; i++) {
+            String c = "%06d".formatted(i);
+            if (!c.equals(Totp.code(s, step)) && !c.equals(Totp.code(s, step - 1)) && !c.equals(Totp.code(s, step + 1))) {
+                return c;
+            }
+        }
+    }
+
+    /**
+     * Test shortcut: forget which step this user last used, so the same 30 s step can log in again. Production
+     * never does this; reuse blocking itself is tested in MfaIT.
+     */
+    String freshCode(User u) {
+        db.sql("update app_user set mfa_last_step = null where id = ?").params(u.id()).update();
+        return code(u);
+    }
+
+    static byte[] fromBase32(String s) {
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        int buffer = 0;
+        int bits = 0;
+        for (char ch : s.toCharArray()) {
+            buffer = (buffer << 5) | alphabet.indexOf(ch);
+            bits += 5;
+            if (bits >= 8) {
+                out.write((buffer >> (bits - 8)) & 0xff);
+                bits -= 8;
+            }
+        }
+        return out.toByteArray();
     }
 
     /** Grants a system role (OWNER, GROUP_ADMIN, GM, SHIFT_LEAD, STAFF) at a scope, as an operator would. */
@@ -94,11 +153,34 @@ final class AdminFixture {
         return send("POST", "/admin/session", body, null, null, null);
     }
 
-    Session session(User u) {
+    /** Password step only: a pending session that reaches nothing but the MFA routes. */
+    Session pending(User u) {
         HttpResponse<String> r = login(u.email(), u.password());
         if (r.statusCode() != 200) {
             throw new IllegalStateException("login failed: " + r.statusCode());
         }
+        return toSession(r);
+    }
+
+    HttpResponse<String> verify(Session pending, String code) {
+        return call("POST", "/admin/session/mfa", JSON.createObjectNode().put("code", code).toString(), pending);
+    }
+
+    HttpResponse<String> verifyRecovery(Session pending, String recoveryCode) {
+        return call("POST", "/admin/session/mfa", JSON.createObjectNode().put("recoveryCode", recoveryCode).toString(), pending);
+    }
+
+    /** Password and code: a full session. */
+    Session session(User u) {
+        Session p = pending(u);
+        HttpResponse<String> r = verify(p, freshCode(u));
+        if (r.statusCode() != 200) {
+            throw new IllegalStateException("mfa failed: " + r.statusCode());
+        }
+        return toSession(r);
+    }
+
+    static Session toSession(HttpResponse<String> r) {
         return new Session(cookieToken(r), JSON.readTree(r.body()).get("csrfToken").asString());
     }
 

@@ -223,7 +223,15 @@ B3 — audit (`V10__audit_event.sql`)
   - the IP limit needs the proxy's forwarded address once deployed;
   - a small timing gap between known and unknown emails.
 
-## 9. Draft — B1b two-step login (TOTP) and B1c first owner (NOT approved yet; revised after review)
+## 9. B1b two-step login (TOTP) and B1c first owner (approved 2026-11-28, MFA for every user)
+
+Build choices made while writing the tests (they refine the draft below):
+- One `admin_invite` table, not `owner_invite`: `kind` OWNER (new owner, no user yet) or ENROLL (an existing user after an MFA reset, who must also give their current password). The invite holds the sealed pending secret between `POST /admin/setup/start` and `/finish`; 5 wrong codes kill it.
+- Recovery codes are looked up by their SHA-256 alone (`XXXX-XXXX-XXXX-XXXX`, 80 bits; case and dashes ignored). No prefix needed with a fast hash.
+- A good code writes `ADMIN_LOGIN` (as today) rather than a second `MFA_VERIFIED` event; wrong codes write `MFA_FAILED`. The new owner's setup writes `OWNER_CREATED`.
+- Re-enroll: `POST /admin/me/mfa/enroll` (current code) then `/enroll/confirm` (code from the new secret). Codes on these routes count toward the login lock.
+- Redaction gains the words `totp`, `recovery` and the bare key `code` (`currencyCode` stays readable).
+- Without `squaretoast.mfa.key` the MFA routes return 503; `squaretoast.mfa.require-key=true` (prod) refuses to start.
 
 Why: §6 wants MFA before an owner goes live. This draft was reviewed against RFC 6238, RFC 4226 and the OWASP MFA guidance. Its fixes are marked (R#).
 

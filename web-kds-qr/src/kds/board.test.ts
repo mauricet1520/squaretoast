@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { applyEvent, emptyBoard, fromSnapshot, stationChips, stationWork, ticketsFor, type TaskState, type Ticket } from './board';
+import { applyEvent, emptyBoard, fromSnapshot, sortForBoard, stationChips, stationWork, ticketsFor, type TaskState, type Ticket } from './board';
+import type { AgeBand } from './timers';
 
 const ticket = (courseId: string, state: Ticket['state'], stations: (string | null)[] = ['Grill']): Ticket => ({
   courseId,
@@ -85,5 +86,37 @@ describe('stations and expo (K3)', () => {
       { station: 'Pass', done: false },
     ]);
     expect(stationChips({ ...burger('DONE', 'DONE'), lines: [] })).toEqual([]);
+  });
+});
+
+describe('allergens and priority (K4)', () => {
+  const sesame = { code: 'SESAME', label: 'Sesame' };
+  const flagged = (courseId: string, priority: 'NORMAL' | 'RUSH' | 'VIP'): Ticket => ({
+    ...ticket(courseId, 'FIRED', ['Grill', 'Cold']),
+    priority,
+    allergens: [sesame],
+  });
+
+  it('keeps the ticket allergens on a station screen even when the allergic line is another station\'s', () => {
+    const t = flagged('c1', 'NORMAL');
+    const withAllergyOnCold: Ticket = {
+      ...t,
+      lines: t.lines.map((l) => (l.station === 'Cold' ? { ...l, allergens: [sesame], note: 'no seeds at all' } : l)),
+    };
+    const grill = ticketsFor(fromSnapshot([withAllergyOnCold], 1), 'Grill')[0];
+    expect(grill?.lines.map((l) => l.station)).toEqual(['Grill']);
+    expect(grill?.allergens).toEqual([sesame]);
+    const cold = ticketsFor(fromSnapshot([withAllergyOnCold], 1), 'Cold')[0];
+    expect(cold?.lines[0]?.allergens).toEqual([sesame]);
+    expect(cold?.lines[0]?.note).toBe('no seeds at all');
+  });
+
+  it('puts RUSH and VIP first within an age band, keeps late first, and otherwise keeps fire order', () => {
+    const tickets = [flagged('ok-normal', 'NORMAL'), flagged('ok-vip', 'VIP'), flagged('late-normal', 'NORMAL'),
+      flagged('warn-rush', 'RUSH'), flagged('ok-rush', 'RUSH'), flagged('warn-normal', 'NORMAL'), ticket('ok-old', 'FIRED')];
+    const band = (t: Ticket): AgeBand => (t.courseId.startsWith('late') ? 'late' : t.courseId.startsWith('warn') ? 'warn' : 'ok');
+    expect(sortForBoard(tickets, band).map((t) => t.courseId)).toEqual(
+      ['late-normal', 'warn-rush', 'warn-normal', 'ok-vip', 'ok-rush', 'ok-normal', 'ok-old']);
+    expect(tickets[0]?.courseId).toBe('ok-normal'); // the input is not reordered in place
   });
 });

@@ -342,3 +342,33 @@ Drafted while K2a waits. Cloud only; the hub follows in K2b once it has stations
 
 **Performance check:** two-station bump to expo update p95 < 100 ms on LAN (measured in K2b on the hub), and the
 board snapshot for 200 tickets at < 50 ms on the server.
+
+K3 audit fixes (2026-11-28): tasks go only to stations at the order's own location, and a station bump or recall on a
+held or served course is refused (409 `NOTHING_TO_MOVE`).
+
+### 10.4 K4 — allergens, notes, rush/VIP, modifier highlight (cloud; started 2026-11-28 on the user's go-ahead)
+
+**Decisions**
+1. **The POS sends them; the server checks them.** `ORDER_PLACED` gains optional `priority` (`NORMAL`, `RUSH`, `VIP`;
+   absent = `NORMAL`; anything else → `INVALID_MUTATION`) and per line optional `note` (trimmed; blank = none; over 140
+   characters → `INVALID_LINE`) and `allergens` (codes from the seeded `allergen` table; unknown → `INVALID_LINE`;
+   repeats collapse). Older POS builds send none of these and keep working.
+2. **Allergens are seeded, not free text:** the FDA nine (`MILK`, `EGG`, `FISH`, `SHELLFISH`, `TREE_NUT`, `PEANUT`,
+   `WHEAT`, `SOY`, `SESAME`) plus `GLUTEN`. A free-text allergy goes in the note.
+3. **Ticket shape (additive):** `Ticket.priority`, `Ticket.allergens` (every allergen on the course, so a station
+   screen still sees the table's allergy when the line is another station's); `Line.note`, `Line.allergens[{code,
+   label}]`, `Line.options[{name, highlight}]` next to the old `modifiers` strings. `highlight` is `NONE`, `BOLD`,
+   `RED` or `BLUE`, set per modifier option (`modifier_option.kds_highlight`, default `NONE`).
+4. **Sorting stays in the browser:** within the same age band (late, warn, ok), VIP and RUSH come before NORMAL;
+   otherwise the first-fired order is kept. Late tickets still come first.
+5. **Web:** an allergen row first on the line and in the ticket header, red, with a ⚠ icon and the word, never colour
+   alone; note in italics; RUSH/VIP badge in the header; highlighted modifiers bold or coloured with a text marker.
+6. POS input screens are the POS-UI session's job (hand-over note already in the shared folder). The hub carries these
+   fields in K2b.
+
+**RED tests first**
+- `KitchenFlagsIT`: priority, note, allergens and option highlight reach the board ticket; ticket-level allergens list
+  every line's; absent fields mean `NORMAL`, no note, no allergens; a 141-character note, an unknown allergen and a bad
+  priority are each refused and leave no order.
+- Web `board.test.ts`: station filtering never drops `Ticket.allergens`; `sortForBoard` puts RUSH/VIP first within a
+  band and keeps late first.

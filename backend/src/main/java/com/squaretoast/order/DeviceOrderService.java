@@ -186,7 +186,11 @@ public class DeviceOrderService {
         } catch (IllegalCourseTransitionException e) {
             throw new OrderRejected("ILLEGAL_TRANSITION");
         }
-        db.sql("update course set state = ?, version = version + 1 where id = ?").params(toDb(next), courseId).update();
+        // fired_at is the first fire only: holding and firing again must not restart the kitchen's timer.
+        db.sql("""
+                update course set state = ?, version = version + 1,
+                       fired_at = case when ? = 'FIRE' then coalesce(fired_at, now()) else fired_at end
+                where id = ?""").params(toDb(next), toDb(next), courseId).update();
         db.sql("insert into course_transition(course_id, from_state, to_state, actor_id) values (?, ?, ?, ?)")
                 .params(courseId, row.state(), toDb(next), device).update();
         // Every transition, from the KDS or a POS sync, reaches kitchen screens with the whole ticket.

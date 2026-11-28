@@ -1,5 +1,6 @@
 package com.squaretoast.order;
 
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,10 +20,21 @@ public class KdsTickets {
 
     public record Line(UUID lineId, String name, int qty, @Nullable String station, List<String> modifiers) {}
 
-    /** {@code state} uses the POS names (HOLD, FIRED, READY, SERVED); the database's PREPPING shows as FIRED. */
-    public record Ticket(UUID courseId, UUID orderId, @Nullable String table, int courseNo, String state, List<Line> lines) {}
+    /**
+     * {@code state} uses the POS names (HOLD, FIRED, READY, SERVED); the database's PREPPING shows as FIRED.
+     * {@code firedAt} is the server time (ISO-8601, UTC) the course first reached the kitchen; holding and firing
+     * again keeps it. Null until the course is first fired.
+     */
+    public record Ticket(UUID courseId, UUID orderId, @Nullable String table, int courseNo, String state,
+                         @Nullable String firedAt, List<Line> lines) {}
 
-    private record Head(UUID courseId, UUID orderId, @Nullable String table, int courseNo, String state) {}
+    private record Head(UUID courseId, UUID orderId, @Nullable String table, int courseNo, String state,
+                        @Nullable String firedAt) {}
+
+    private static final String HEAD = """
+            select c.id, c.order_id, c.course_no, c.state, c.fired_at, t.label
+            from course c join orders o on o.id = c.order_id left join dining_table t on t.id = o.table_id
+            """;
 
     private final JdbcClient db;
 
@@ -31,30 +43,29 @@ public class KdsTickets {
     }
 
     public Optional<Ticket> ticket(UUID courseId) {
-        return db.sql("""
-                select c.id, c.order_id, c.course_no, c.state, t.label
-                from course c join orders o on o.id = c.order_id left join dining_table t on t.id = o.table_id
-                where c.id = ?""")
+        return db.sql(HEAD + "where c.id = ?")
                 .params(courseId)
-                .query((rs, n) -> new Head(rs.getObject("id", UUID.class), rs.getObject("order_id", UUID.class),
-                        rs.getString("label"), rs.getInt("course_no"), rs.getString("state")))
+                .query((rs, n) -> head(rs))
                 .optional()
                 .map(this::withLines);
     }
 
     /** Fired and ready courses at {@code location}, in the order they were first fired. */
     public List<Ticket> board(UUID location) {
-        return db.sql("""
-                select c.id, c.order_id, c.course_no, c.state, t.label
-                from course c join orders o on o.id = c.order_id left join dining_table t on t.id = o.table_id
+        return db.sql(HEAD + """
                 where o.location_id = ? and o.status <> 'VOID' and c.state in ('FIRE', 'PREPPING', 'READY')
                 order by (select min(x.seq) from course_transition x where x.course_id = c.id and x.to_state = 'FIRE')
                          nulls last, c.id
                 limit ?""")
                 .params(location, MAX_BOARD)
-                .query((rs, n) -> new Head(rs.getObject("id", UUID.class), rs.getObject("order_id", UUID.class),
-                        rs.getString("label"), rs.getInt("course_no"), rs.getString("state")))
+                .query((rs, n) -> head(rs))
                 .list().stream().map(this::withLines).toList();
+    }
+
+    private static Head head(java.sql.ResultSet rs) throws java.sql.SQLException {
+        OffsetDateTime fired = rs.getObject("fired_at", OffsetDateTime.class);
+        return new Head(rs.getObject("id", UUID.class), rs.getObject("order_id", UUID.class), rs.getString("label"),
+                rs.getInt("course_no"), rs.getString("state"), fired == null ? null : fired.toInstant().toString());
     }
 
     private Ticket withLines(Head h) {
@@ -77,7 +88,7 @@ public class KdsTickets {
                             List.copyOf(modifiers.getOrDefault(id, List.of())));
                 })
                 .list();
-        return new Ticket(h.courseId(), h.orderId(), h.table(), h.courseNo(), posState(h.state()), lines);
+        return new Ticket(h.courseId(), h.orderId(), h.table(), h.courseNo(), posState(h.state()), h.firedAt(), lines);
     }
 
     static String posState(String dbState) {

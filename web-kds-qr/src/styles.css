@@ -95,6 +95,17 @@ input[type='radio'], input[type='checkbox'] { width: auto; margin-right: 8px; ac
 .ticket-head strong { font-size: 1.2rem; font-weight: 600; }
 .ticket-head .state { margin-left: auto; font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; padding: 4px 10px; border-radius: 999px; background: rgb(255 255 255 / 0.45); }
 .ticket.ready .ticket-head { background: var(--primary-container); color: var(--on-primary-container); }
+/* K1 timers: amber at the warn time, red at the late time. The timer text and "Late" label carry it too, not colour alone. */
+.ticket-head .timer { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 1.1rem; }
+.ticket.age-warn { outline: 3px solid var(--warn); }
+.ticket.age-warn .ticket-head { background: #ffd8a8; color: #3a1d00; }
+.ticket.age-late { outline: 4px solid var(--error); }
+.ticket.age-late .ticket-head { background: var(--error); color: #fff; }
+.ticket.age-late .timer::before { content: 'LATE '; font-size: 0.8rem; letter-spacing: 0.06em; }
+@media (prefers-reduced-motion: no-preference) {
+  .ticket.age-late { animation: late-pulse 1s ease-in-out 2; }
+}
+@keyframes late-pulse { 50% { outline-offset: 4px; } }
 .lines { list-style: none; padding: 8px 16px; margin: 0; flex: 1; }
 .lines li { padding: 8px 0; border-bottom: 1px solid var(--outline-variant); }
 .lines li:last-child { border-bottom: 0; }

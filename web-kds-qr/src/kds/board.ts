@@ -9,6 +9,8 @@ export type Ticket = {
   table: string | null;
   courseNo: number;
   state: CourseState;
+  /** Server time the course first reached the kitchen (ISO-8601); null when unknown, e.g. on the LAN hub. */
+  firedAt: string | null;
   lines: TicketLine[];
 };
 

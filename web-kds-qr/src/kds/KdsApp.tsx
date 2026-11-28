@@ -5,6 +5,9 @@ import { Bell } from './bell';
 import { applyEvent, emptyBoard, fromSnapshot, ticketsFor, type Board, type Ticket } from './board';
 import { takePairingToken } from './pairing';
 import { ReconnectingStream } from './stream';
+import { ageBand, ageSeconds, formatAge, newlyLate, policyFor, skewMs, type AgeBand, type KdsSettings } from './timers';
+
+type Snapshot = { lastSeq: number; serverTime: string; tickets: Ticket[] };
 
 const TOKEN_KEY = 'kds.deviceToken';
 const local = store('local');
@@ -90,8 +93,23 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
   const [awaiting, setAwaiting] = useState<string[]>([]);
   const bell = useMemo(() => new Bell(() => new AudioContext()), []);
   const [shiftStarted, setShiftStarted] = useState(false);
+  const [settings, setSettings] = useState<KdsSettings | null>(null);
+  const [skew, setSkew] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const bandsRef = useRef<Map<string, AgeBand>>(new Map());
   const boardRef = useRef(board);
   boardRef.current = board;
+
+  // One clock tick a second drives every ticket timer.
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (mode.kind !== 'cloud') return;
+    call<KdsSettings>('/kds/settings', { token: mode.token }).then(setSettings, () => setSettings(null));
+  }, [mode]);
 
   useEffect(() => {
     let stream: ReconnectingStream | null = null;
@@ -109,7 +127,7 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
 
     async function begin() {
       if (mode.kind === 'cloud') {
-        let snapshot: { lastSeq: number; tickets: Ticket[] };
+        let snapshot: Snapshot;
         try {
           snapshot = await call('/kds/board', { token: mode.token });
         } catch (err) {
@@ -117,6 +135,7 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
           return;
         }
         if (cancelled) return;
+        setSkew(skewMs(snapshot.serverTime, Date.now()));
         setBoard(fromSnapshot(snapshot.tickets, snapshot.lastSeq));
         stream = new ReconnectingStream({
           from: snapshot.lastSeq,
@@ -149,7 +168,7 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
           topics: ['course'],
           onEvent: (_topic, _seq, data) => {
             const c = data as HubCourse;
-            onCourse(++hubSeq, { courseId: c.courseId, orderId: '', table: null, courseNo: 0, state: c.state, lines: [] });
+            onCourse(++hubSeq, { courseId: c.courseId, orderId: '', table: null, courseNo: 0, state: c.state, firedAt: null, lines: [] });
           },
           onStatus: (up) => {
             if (up) {
@@ -180,7 +199,8 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && mode.kind === 'cloud') {
         // Someone else moved it first; the stream brings the current state, a fresh board makes sure.
-        const snap = await call<{ lastSeq: number; tickets: Ticket[] }>('/kds/board', { token: mode.token });
+        const snap = await call<Snapshot>('/kds/board', { token: mode.token });
+        setSkew(skewMs(snap.serverTime, Date.now()));
         setBoard(fromSnapshot(snap.tickets, Math.max(snap.lastSeq, boardRef.current.lastSeq)));
       }
     }
@@ -188,6 +208,14 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
 
   const stations = [...new Set([...board.tickets.values()].flatMap((t) => t.lines.map((l) => l.station)).filter((s): s is string => s !== null))].sort();
   const tickets = ticketsFor(board, station);
+  const timers = policyFor(settings, station);
+  const bands = new Map(tickets.map((t) => [t.courseId, t.state === 'FIRED' ? ageBand(ageSeconds(t.firedAt, now, skew), timers) : 'ok'] as const));
+
+  // A ticket that turns late rings once, so the line hears it without looking up.
+  useEffect(() => {
+    if (newlyLate(bandsRef.current, bands).length > 0) bell.ring();
+    bandsRef.current = bands;
+  });
 
   return (
     <main>
@@ -217,10 +245,15 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
       ) : (
         <ul class="tickets">
           {tickets.map((t) => (
-            <li key={t.courseId} class={`ticket ${t.state.toLowerCase()}`}>
+            <li key={t.courseId} class={`ticket ${t.state.toLowerCase()} age-${bands.get(t.courseId) ?? 'ok'}`}>
               <div class="ticket-head">
                 <strong>{t.table ?? 'No table'}</strong>
                 {t.courseNo > 0 && <span>Course {t.courseNo}</span>}
+                {t.state === 'FIRED' && t.firedAt !== null && (
+                  <span class="timer" aria-label={bands.get(t.courseId) === 'late' ? 'Late' : undefined}>
+                    {formatAge(ageSeconds(t.firedAt, now, skew) ?? 0)}
+                  </span>
+                )}
                 <span class="state">{t.state === 'READY' ? 'Ready' : 'Cooking'}</span>
               </div>
               <ul class="lines">

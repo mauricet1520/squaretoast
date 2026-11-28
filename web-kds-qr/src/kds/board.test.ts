@@ -7,6 +7,7 @@ const ticket = (courseId: string, state: Ticket['state'], stations: (string | nu
   table: 'T4',
   courseNo: 1,
   state,
+  firedAt: null,
   lines: stations.map((station, i) => ({ lineId: `${courseId}-${i}`, name: 'Burger', qty: 1, station, modifiers: [] })),
 });
 

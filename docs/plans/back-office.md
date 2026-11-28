@@ -354,3 +354,15 @@ Open questions for the owner:
 1. Should a GM (one store) be able to set their own store's price? (Draft: no, GMs lack `PRICE_EDIT`; owner can grant a custom role.)
 2. Add price levels now, or only per-location overrides (simpler, what Square does)? (Draft: both.)
 3. Can a location-owned item exist (a store's own special), or only business/group items? (Draft: yes, allowed.)
+
+### B5 as built (audit 2026-11-28)
+- Location price levels are set with `PUT /admin/locations/{id}/price-level/{levelId}` and `DELETE /admin/locations/{id}/price-level` (PRICE_EDIT at that store); the draft API had no route for it.
+- Creating an item needs MENU_EDIT **and** PRICE_EDIT at its owner scope, since it sets a price. "Can't be priced here" (not sold at that store, or another currency) is 422.
+- A GROUP item is sold only at locations in that group while the group is live.
+- The Sonnet audit found no CLAUDE.md break and nothing high or medium. Fixed: the price lookup now gives 404 for a foreign location before any 403.
+- Open (low), for B7 or later:
+  - a price change on an override or level doesn't bump the item `version`;
+  - archive needs no `If-Match`;
+  - "is this location covered" is checked only in the app, not in the DB;
+  - anyone who can see an item can read its price at any store of the merchant;
+  - lists aren't paginated, and the item list runs 2 queries per item.

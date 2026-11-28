@@ -289,8 +289,8 @@ class CatalogItemsController {
     PriceView price(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin, @PathVariable UUID id,
                     @RequestParam("locationId") UUID locationId) {
         Item i = own(admin, id, false);
+        access.requireOwnScope(admin, ScopeKind.LOCATION, locationId); // foreign ids are 404 before any 403
         requireVisible(admin, i);
-        access.requireOwnScope(admin, ScopeKind.LOCATION, locationId);
         if (!covers(i, locationId)) {
             throw AdminDenied.unprocessable();
         }

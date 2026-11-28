@@ -33,11 +33,13 @@ public class OrderCommitService {
     private final JdbcClient jdbc;
     private final MenuRepository menus;
     private final RealtimePublisher realtime;
+    private final KitchenTasks tasks;
 
-    OrderCommitService(JdbcClient jdbc, MenuRepository menus, RealtimePublisher realtime) {
+    OrderCommitService(JdbcClient jdbc, MenuRepository menus, RealtimePublisher realtime, KitchenTasks tasks) {
         this.jdbc = jdbc;
         this.menus = menus;
         this.realtime = realtime;
+        this.tasks = tasks;
     }
 
     @Transactional
@@ -79,6 +81,7 @@ public class OrderCommitService {
                 throw new CommitException.Conflict(manual ? "ITEM_86ED" : "OVERSOLD", d.getKey());
             }
         }
+        tasks.create(orderId); // K3: the kitchen's work exists from commit, in the same transaction as the stock
         if (!demand.isEmpty()) {
             realtime.publish(location, AvailabilityEvents.TOPIC,
                     () -> AvailabilityEvents.payload(menus.load(location).orElseThrow(), demand.keySet()));

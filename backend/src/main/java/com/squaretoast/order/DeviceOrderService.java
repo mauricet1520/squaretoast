@@ -42,9 +42,11 @@ public class DeviceOrderService {
     private final RealtimePublisher realtime;
     private final KdsTickets tickets;
     private final ClaimReconciler claims;
+    private final KitchenTasks kitchen;
 
     DeviceOrderService(JdbcClient db, OrderCommitService commits, RealtimePublisher realtime, KdsTickets tickets,
-                       ClaimReconciler claims) {
+                       ClaimReconciler claims, KitchenTasks kitchen) {
+        this.kitchen = kitchen;
         this.db = db;
         this.commits = commits;
         this.realtime = realtime;
@@ -193,8 +195,58 @@ public class DeviceOrderService {
                 where id = ?""").params(toDb(next), toDb(next), courseId).update();
         db.sql("insert into course_transition(course_id, from_state, to_state, actor_id) values (?, ?, ?, ?)")
                 .params(courseId, row.state(), toDb(next), device).update();
+        moveTasks(courseId, current, next, device);
         // Every transition, from the KDS or a POS sync, reaches kitchen screens with the whole ticket.
         realtime.publish(location, Topics.COURSE, () -> tickets.ticket(courseId).orElseThrow());
+    }
+
+    /** K3: the course drives its stations. Fire starts them, hold pauses them, an expo bump finishes them all. */
+    private void moveTasks(UUID courseId, CourseState from, CourseState to, UUID device) {
+        switch (to) {
+            case FIRED -> kitchen.move(courseId, from == CourseState.READY ? "DONE" : "WAITING", "COOKING", device);
+            case HOLD -> kitchen.move(courseId, "COOKING", "WAITING", device);
+            case READY -> kitchen.move(courseId, null, List.of("WAITING", "COOKING"), "DONE", device);
+            case SERVED -> { } // already done
+        }
+    }
+
+    /**
+     * K3: one station bumps (or recalls) its part of a course. The last station to finish makes the course READY;
+     * a recall on a READY course sends it back to the line. Holds the course row lock throughout, so two stations
+     * bumping at once still make it READY exactly once. Reasons: NOT_FOUND (course or station not at this
+     * location), NOTHING_TO_MOVE (no task of that station in the needed state).
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void stationTask(UUID device, UUID location, UUID courseId, UUID stationId, boolean bump) {
+        String state = db.sql("""
+                select c.state from course c join orders o on o.id = c.order_id
+                where c.id = ? and o.location_id = ? for update of c""")
+                .params(courseId, location).query(String.class).optional()
+                .orElseThrow(() -> new OrderRejected("NOT_FOUND"));
+        boolean stationHere = db.sql("select count(*) from kds_station where id = ? and location_id = ?")
+                .params(stationId, location).query(Long.class).single() > 0;
+        if (!stationHere) {
+            throw new OrderRejected("NOT_FOUND");
+        }
+        int moved = bump
+                ? kitchen.move(courseId, stationId, List.of("COOKING"), "DONE", device)
+                : kitchen.move(courseId, stationId, List.of("DONE"), "COOKING", device);
+        if (moved == 0) {
+            throw new OrderRejected("NOTHING_TO_MOVE");
+        }
+        CourseState current = fromDb(state);
+        if (bump && current == CourseState.FIRED && kitchen.open(courseId) == 0) {
+            setCourse(courseId, state, "READY", device, "ALL_STATIONS_DONE");
+        } else if (!bump && current == CourseState.READY) {
+            setCourse(courseId, state, toDb(CourseState.FIRED), device, "STATION_RECALL");
+        }
+        realtime.publish(location, Topics.COURSE, () -> tickets.ticket(courseId).orElseThrow());
+    }
+
+    private void setCourse(UUID courseId, String from, String to, UUID device, String reason) {
+        db.sql("update course set state = ?, version = version + 1 where id = ?").params(to, courseId).update();
+        db.sql("insert into course_transition(course_id, from_state, to_state, actor_id, reason) values (?, ?, ?, ?, ?)")
+                .params(courseId, from, to, device, reason).update();
     }
 
     /** The database keeps the KDS-only PREPPING state; to the POS it is still fired. */

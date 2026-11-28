@@ -59,7 +59,7 @@ class KdsController {
         private static final long serialVersionUID = 1L;
     }
 
-    private static final Set<String> CONFLICTS = Set.of("STALE_STATE", "ILLEGAL_TRANSITION");
+    private static final Set<String> CONFLICTS = Set.of("STALE_STATE", "ILLEGAL_TRANSITION", "NOTHING_TO_MOVE");
 
     private final KdsTickets tickets;
     private final DeviceOrderService orders;
@@ -119,6 +119,31 @@ class KdsController {
         try {
             tx.executeWithoutResult(s ->
                     orders.transitionCourse(device.deviceId(), device.locationId(), order.get(), courseId, action, from));
+        } catch (OrderRejected e) {
+            return CONFLICTS.contains(e.reason())
+                    ? ResponseEntity.status(HttpStatus.CONFLICT).body(new Problem(e.reason()))
+                    : ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.of(tickets.ticket(courseId));
+    }
+
+    /** K3: a station finishes its part of a course. 409 when that station has nothing cooking on it. */
+    @PostMapping(path = "/courses/{courseId}/stations/{stationId}/bump", version = "1")
+    ResponseEntity<?> stationBump(@RequestAttribute(DevicePrincipal.ATTRIBUTE) DevicePrincipal device,
+                                  @PathVariable UUID courseId, @PathVariable UUID stationId) {
+        return station(device, courseId, stationId, true);
+    }
+
+    /** K3: a station takes its part of a course back. 409 when that station has nothing done on it. */
+    @PostMapping(path = "/courses/{courseId}/stations/{stationId}/recall", version = "1")
+    ResponseEntity<?> stationRecall(@RequestAttribute(DevicePrincipal.ATTRIBUTE) DevicePrincipal device,
+                                    @PathVariable UUID courseId, @PathVariable UUID stationId) {
+        return station(device, courseId, stationId, false);
+    }
+
+    private ResponseEntity<?> station(DevicePrincipal device, UUID courseId, UUID stationId, boolean bump) {
+        try {
+            tx.executeWithoutResult(s -> orders.stationTask(device.deviceId(), device.locationId(), courseId, stationId, bump));
         } catch (OrderRejected e) {
             return CONFLICTS.contains(e.reason())
                     ? ResponseEntity.status(HttpStatus.CONFLICT).body(new Problem(e.reason()))

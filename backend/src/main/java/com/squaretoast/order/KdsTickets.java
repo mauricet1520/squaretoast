@@ -18,15 +18,19 @@ public class KdsTickets {
     /** Courses the kitchen is working on or has ready; an upper bound keeps one board response small. */
     private static final int MAX_BOARD = 200;
 
-    public record Line(UUID lineId, String name, int qty, @Nullable String station, List<String> modifiers) {}
+    /** K3: this line's work at one station (WAITING, COOKING or DONE). */
+    public record Task(UUID stationId, String station, String state) {}
+
+    public record Line(UUID lineId, String name, int qty, @Nullable String station, List<String> modifiers, List<Task> tasks) {}
 
     /**
      * {@code state} uses the POS names (HOLD, FIRED, READY, SERVED); the database's PREPPING shows as FIRED.
      * {@code firedAt} is the server time (ISO-8601, UTC) the course first reached the kitchen; holding and firing
-     * again keeps it. Null until the course is first fired.
+     * again keeps it. Null until the course is first fired. {@code stationsDone/Total}: stations with work on this
+     * course, and how many have finished all of it (expo's "2 of 3").
      */
     public record Ticket(UUID courseId, UUID orderId, @Nullable String table, int courseNo, String state,
-                         @Nullable String firedAt, List<Line> lines) {}
+                         @Nullable String firedAt, List<Line> lines, int stationsDone, int stationsTotal) {}
 
     private record Head(UUID courseId, UUID orderId, @Nullable String table, int courseNo, String state,
                         @Nullable String firedAt) {}
@@ -77,6 +81,22 @@ public class KdsTickets {
                 .query((rs, n) -> modifiers.computeIfAbsent(rs.getObject("order_line_id", UUID.class), k -> new ArrayList<>())
                         .add(rs.getString("name_snapshot")))
                 .list();
+        Map<UUID, List<Task>> tasks = new LinkedHashMap<>();
+        Map<UUID, Boolean> stationDone = new LinkedHashMap<>(); // station -> all of its tasks on this course are DONE
+        db.sql("""
+                select t.order_line_id, t.station_id, s.name, t.state
+                from kitchen_task t join kds_station s on s.id = t.station_id join order_line l on l.id = t.order_line_id
+                where l.course_id = ? order by s.sort_no, s.name, s.id""")
+                .params(h.courseId())
+                .query((rs, n) -> {
+                    UUID station = rs.getObject("station_id", UUID.class);
+                    String state = rs.getString("state");
+                    stationDone.merge(station, "DONE".equals(state), Boolean::logicalAnd);
+                    return tasks.computeIfAbsent(rs.getObject("order_line_id", UUID.class), k -> new ArrayList<>())
+                            .add(new Task(station, rs.getString("name"), state));
+                })
+                .list();
+        int done = (int) stationDone.values().stream().filter(Boolean::booleanValue).count();
         List<Line> lines = db.sql("""
                 select l.id, l.name_snapshot, l.qty, s.name as station
                 from order_line l join menu_item m on m.id = l.menu_item_id left join kds_station s on s.id = m.kds_station_id
@@ -85,10 +105,11 @@ public class KdsTickets {
                 .query((rs, n) -> {
                     UUID id = rs.getObject("id", UUID.class);
                     return new Line(id, rs.getString("name_snapshot"), rs.getInt("qty"), rs.getString("station"),
-                            List.copyOf(modifiers.getOrDefault(id, List.of())));
+                            List.copyOf(modifiers.getOrDefault(id, List.of())), List.copyOf(tasks.getOrDefault(id, List.of())));
                 })
                 .list();
-        return new Ticket(h.courseId(), h.orderId(), h.table(), h.courseNo(), posState(h.state()), h.firedAt(), lines);
+        return new Ticket(h.courseId(), h.orderId(), h.table(), h.courseNo(), posState(h.state()), h.firedAt(), lines,
+                done, stationDone.size());
     }
 
     static String posState(String dbState) {

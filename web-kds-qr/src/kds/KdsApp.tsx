@@ -3,7 +3,7 @@ import { ApiError, call, store } from '../shared/api';
 import { type CourseAction, type CourseState } from '../shared/course';
 import { Bell } from './bell';
 import { applyEvent, emptyBoard, fromSnapshot, ticketsFor, type Board, type Ticket } from './board';
-import { fromHubEvent, type HubEvent } from './hub';
+import { firstFire, fromHubEvent, type HubEvent } from './hub';
 import { takePairingToken } from './pairing';
 import { ReconnectingStream } from './stream';
 import { ageBand, ageSeconds, formatAge, lateBell, policyFor, skewMs, timersKey, type BandSnapshot, type KdsSettings } from './timers';
@@ -98,6 +98,7 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
   const lastBandsRef = useRef<BandSnapshot>({ key: '', bands: new Map() });
   const boardRef = useRef(board);
   boardRef.current = board;
+  const rungRef = useRef(new Set<string>());
 
   // One clock tick a second drives every ticket timer.
   useEffect(() => {
@@ -116,9 +117,8 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
     let hubSeq = 0;
 
     const onCourse = (seq: number, t: Ticket) => {
-      const before = boardRef.current;
-      const next = applyEvent(before, seq, t);
-      if (t.state === 'FIRED' && !before.tickets.has(t.courseId)) {
+      const next = applyEvent(boardRef.current, seq, t);
+      if (firstFire(rungRef.current, t)) {
         bell.ring();
       }
       setBoard(next);

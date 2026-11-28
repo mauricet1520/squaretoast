@@ -23,10 +23,13 @@ import io.ktor.server.routing.routing
 import io.ktor.server.sse.SSE
 import io.ktor.server.sse.sse
 import io.ktor.sse.ServerSentEvent
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -109,8 +112,14 @@ class CourseBoard(private val clock: Clock = Clock.systemUTC()) : KitchenFeed {
     private val mutex = Mutex()
     private val tickets = LinkedHashMap<String, HubTicket>()
     private var seq = 0L
-    private val flow = MutableSharedFlow<CourseEvent>(extraBufferCapacity = 256)
+    /**
+     * Emitting never suspends: a slow or stuck KDS must not hold up the POS. A subscriber that falls more than the
+     * buffer behind loses its oldest events; its stream sees a hubSeq gap and ends, and the KDS reconnects to a
+     * fresh snapshot (see the `/api/v1/stream` route).
+     */
+    private val flow = MutableSharedFlow<CourseEvent>(extraBufferCapacity = 1024, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val events: SharedFlow<CourseEvent> = flow.asSharedFlow()
+    val subscribers: StateFlow<Int> = flow.subscriptionCount
 
     fun register(courseId: String, state: CourseState) = register(HubTicket(courseId = courseId, state = state))
 
@@ -124,8 +133,11 @@ class CourseBoard(private val clock: Clock = Clock.systemUTC()) : KitchenFeed {
     fun ticket(courseId: String): HubTicket? = tickets[courseId]
 
     /** Taken under the transition mutex, so a new subscriber never sees a hubSeq older than an emitted event. */
-    suspend fun snapshot(): List<CourseEvent> = mutex.withLock {
-        synchronized(this) { now().let { at -> tickets.values.map { it.event(seq, at) } } }
+    suspend fun snapshot(): List<CourseEvent> = snapshotAt().second
+
+    /** The current hubSeq with the snapshot, so a stream knows which live events it has already covered. */
+    suspend fun snapshotAt(): Pair<Long, List<CourseEvent>> = mutex.withLock {
+        synchronized(this) { now().let { at -> seq to tickets.values.map { it.event(seq, at) } } }
     }
 
     /** Throws NoSuchElementException for an unknown course, IllegalCourseTransitionException for a bad action. */
@@ -233,9 +245,11 @@ fun Application.hubModule(board: CourseBoard, tokens: PairingTokens, assets: Kds
                 }
             })
             sse {
+                var last = -1L
                 board.events
-                    .onSubscription { board.snapshot().forEach { send(it.toSse()) } }
-                    .collect { send(it.toSse()) }
+                    .onSubscription { val (seq, snap) = board.snapshotAt(); last = seq; snap.forEach { send(it.toSse()) } }
+                    .takeWhile { it.hubSeq <= last + 1 } // a gap: this stream fell behind; end it so the KDS resyncs
+                    .collect { if (it.hubSeq > last) { send(it.toSse()); last = it.hubSeq } } // older ones are in the snapshot
             }
         }
         post("/api/v1/course/{id}/transition") {

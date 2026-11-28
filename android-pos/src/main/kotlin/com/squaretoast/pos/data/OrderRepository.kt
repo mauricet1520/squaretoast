@@ -7,6 +7,8 @@ import com.squaretoast.pos.domain.CourseStateMachine
 import com.squaretoast.pos.hub.HubLine
 import com.squaretoast.pos.hub.HubTicket
 import com.squaretoast.pos.hub.KitchenFeed
+import kotlinx.coroutines.CancellationException
+import timber.log.Timber
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.time.Clock
@@ -69,7 +71,22 @@ class OrderRepository(
 ) {
 
     suspend fun placeOrder(cmd: PlaceOrder) {
-        kitchen.placed(db.withTransaction { place(cmd) })
+        val tickets = db.withTransaction { place(cmd) }
+        toKitchen { kitchen.placed(tickets) }
+    }
+
+    /**
+     * The order is already saved and will sync; a hub problem must not make it look failed, or staff would ring it
+     * again. Logged with no order data.
+     */
+    private suspend fun toKitchen(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "kitchen hub feed failed")
+        }
     }
 
     /** Writes the order inside the caller's transaction; returns its held tickets, one per course. */
@@ -117,7 +134,7 @@ class OrderRepository(
             // Room transactions are exclusive, so the check and the insert are one step even across repository instances.
             if (db.orderDao().order(cmd.orderId.toString()) != null) null else place(cmd)
         } ?: return false
-        kitchen.placed(tickets)
+        toKitchen { kitchen.placed(tickets) }
         return true
     }
 
@@ -150,7 +167,7 @@ class OrderRepository(
                 Json.encodeToString(CourseTransitionPayload(courseId, action.name, course.state.name, to.name)))
             to
         }
-        kitchen.moved(courseId, to)
+        toKitchen { kitchen.moved(courseId, to) }
         return to
     }
 

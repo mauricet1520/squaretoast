@@ -15,6 +15,18 @@ export type HubEvent = {
   lines?: { lineId: string; name: string; qty: number; station?: string | null; modifiers?: string[] }[];
 };
 
+/**
+ * True the first time this screen sees a course fired. A reconnect replays every ticket (the hub sends a snapshot,
+ * and the board is rebuilt), so "not on the board yet" would ring the bell for the whole line again.
+ */
+export function firstFire(rung: Set<string>, t: Ticket): boolean {
+  if (t.state !== 'FIRED' || rung.has(t.courseId)) {
+    return false;
+  }
+  rung.add(t.courseId);
+  return true;
+}
+
 const STATES: ReadonlySet<string> = new Set<CourseState>(['HOLD', 'FIRED', 'READY', 'SERVED']);
 
 /** The ticket to show, and the hub's time for clock skew. Fields an older hub leaves out get safe defaults. */

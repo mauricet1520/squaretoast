@@ -285,7 +285,7 @@ Open questions for the owner:
 1. Require MFA for every back-office user? (recommended)
 2. Add passkeys (WebAuthn) later? Codes first either way.
 
-## 10. Draft — B4 location groups (NOT approved yet)
+## 10. B4 location groups (approved 2026-11-28; open questions kept as drafted: only the owner changes groups, a location may be in several groups)
 
 Why: groups exist in the database since V9 (B2 uses them for group-scoped grants), but nobody can create or change one yet. Multi-location owners (the Toast/Square group customers) need this before group menus (B5–B7).
 

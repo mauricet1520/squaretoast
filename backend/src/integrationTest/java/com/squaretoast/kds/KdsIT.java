@@ -145,6 +145,29 @@ class KdsIT {
     }
 
     @Test
+    void aClosedOrdersLeftoverHeldCoursesAreNotWorkStillComing() {
+        m.exec("update orders set status = 'CLOSED' where id = ?", order);
+        assertThat(body(d.board(kds.token())).get("held")).isEmpty();
+    }
+
+    @Test
+    void eachKitchenSeesOnlyItsOwnLocationsHeldCourses() {
+        UUID there = m.location();
+        UUID soup = m.menuItem(there, "Soup", 700);
+        Device therePos = d.enrolledDevice(there);
+        Device thereKds = d.enrolledDevice(there);
+        UUID thereCourse = UUID.randomUUID();
+        d.sync(therePos.token(), List.of(d.orderPlaced(UUID.randomUUID(), UUID.randomUUID(), there, Map.of(1, thereCourse),
+                List.of(new Line(soup, 1, 1, 1, 700)))));
+
+        JsonNode mine = body(d.board(kds.token())).get("held");
+        assertThat(mine).hasSize(2).noneMatch(t -> t.get("courseId").asString().equals(thereCourse.toString()));
+        JsonNode theirs = body(d.board(thereKds.token())).get("held");
+        assertThat(theirs).hasSize(1);
+        assertThat(theirs.get(0).get("courseId").asString()).isEqualTo(thereCourse.toString());
+    }
+
+    @Test
     void transitionsAreReversibleAndReachTheKdsStreamWithTheWholeTicket() throws Exception {
         try (SseClient stream = SseClient.open(d.kdsStreamUrl(d.streamTicket(kds.token()), null), null)) {
             assertThat(stream.status()).isEqualTo(200);

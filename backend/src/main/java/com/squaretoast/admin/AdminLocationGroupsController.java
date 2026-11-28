@@ -82,12 +82,12 @@ class AdminLocationGroupsController {
     @Transactional
     ResponseEntity<Created> create(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin,
                                    @RequestBody CreateRequest body) {
-        requireGroupManager(admin);
-        String name = validName(body.name());
         Set<UUID> locations = new LinkedHashSet<>(body.locationIds() == null ? List.of() : body.locationIds());
         for (UUID l : locations) {
-            access.requireOwnScope(admin, ScopeKind.LOCATION, l);
+            access.requireOwnScope(admin, ScopeKind.LOCATION, l); // foreign ids are 404 before any 403
         }
+        requireGroupManager(admin);
+        String name = validName(body.name());
         UUID id = UUID.randomUUID();
         try {
             db.sql("insert into location_group(id, merchant_id, name) values (?, ?, ?)").params(id, admin.merchantId(), name).update();

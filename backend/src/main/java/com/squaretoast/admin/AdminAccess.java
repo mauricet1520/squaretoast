@@ -44,7 +44,8 @@ class AdminAccess {
                        array_remove(array_agg(rp.permission), null) as perms
                 from role_grant g join role r on r.id = g.role_id
                 left join role_permission rp on rp.role_id = r.id
-                where g.user_id = ?
+                left join location_group lg on g.scope_kind = 'GROUP' and lg.id = g.scope_id
+                where g.user_id = ? and lg.archived_at is null -- a grant on an archived group gives nothing (B4)
                 group by g.id, g.scope_kind, g.scope_id, r.system_key""")
                 .params(userId)
                 .query((rs, n) -> new Grant(ScopeKind.valueOf(rs.getString("scope_kind")), rs.getObject("scope_id", UUID.class),
@@ -60,8 +61,10 @@ class AdminAccess {
                 .params(locationId).query(UUID.class).list());
     }
 
+    /** Locks the group row, so a grant and an archive of the same group cannot interleave. */
     boolean groupArchived(UUID groupId) {
-        return exists("select count(*) from location_group where id = ? and archived_at is not null", groupId);
+        return db.sql("select archived_at is not null from location_group where id = ? for update").params(groupId)
+                .query(Boolean.class).optional().orElse(false);
     }
 
     /** 404 unless the scope exists inside the caller's merchant. */

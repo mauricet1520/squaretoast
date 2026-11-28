@@ -211,9 +211,13 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
   const timers = policyFor(settings, station);
   const bands = new Map(tickets.map((t) => [t.courseId, t.state === 'FIRED' ? ageBand(ageSeconds(t.firedAt, now, skew), timers) : 'ok'] as const));
 
-  // A ticket that turns late rings once, so the line hears it without looking up.
+  // A ticket that turns late rings once, so the line hears it without looking up. When the timers themselves
+  // change (settings arrive, another station is picked) bands jump without any time passing: no bell then.
+  const timersKey = `${station ?? ''}|${settings === null ? 'default' : 'loaded'}|${timers.warnAfterSeconds}|${timers.lateAfterSeconds}`;
+  const timersKeyRef = useRef(timersKey);
   useEffect(() => {
-    if (newlyLate(bandsRef.current, bands).length > 0) bell.ring();
+    if (timersKeyRef.current === timersKey && newlyLate(bandsRef.current, bands).length > 0) bell.ring();
+    timersKeyRef.current = timersKey;
     bandsRef.current = bands;
   });
 

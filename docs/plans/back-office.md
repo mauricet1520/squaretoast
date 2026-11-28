@@ -316,3 +316,41 @@ Why: groups exist in the database since V9 (B2 uses them for group-scoped grants
 Open questions for the owner:
 1. Should a group admin be allowed to rename their own group? (Draft says no; only the owner changes groups.)
 2. Can a location belong to more than one group? (V9 allows it, Toast allows it. Draft keeps it.)
+
+---
+
+## 11. B5 group catalog items + price overrides (DRAFT, not approved)
+
+Why: today every location copies its own `menu_item` rows, so a 10-location group edits a burger 10 times (gap G2/G3). B5 adds one item at the business level, with a base price and per-location overrides. Publishing into `menu_item` (what the POS, KDS and QR read) is B7, so B5 changes nothing the POS sees.
+
+- **Who:** `MENU_EDIT` to create or change items; `PRICE_EDIT` to change base price or any override. Scope rules:
+  - an item is owned at a scope (`MERCHANT`, `GROUP` or `LOCATION`, as Toast's "owner"); you need the permission at that scope to change it;
+  - an override for a location needs `PRICE_EDIT` at that location (a GM may price their own store; GMs lack `PRICE_EDIT` today, so in practice group admins and owners);
+  - foreign ids are 404 before any 403, as in B2/B4.
+- **Price rule (most specific wins):** location override, else price-level price, else base price. All `long` cents; the item's currency must equal each target location's currency, else 422.
+- **Price levels:** `price_level(id, merchant_id, name, archived_at)` and `location.price_level_id null` (e.g. "Airport", "Downtown"). Toast and Square both have this; Square only via per-location overrides.
+- **Concurrency:** every item has `version`; PATCH needs `If-Match: "<version>"`, a stale one is 412, a missing one is 428.
+- **Archive, never delete:** archived items keep history and leave future publishes.
+- **Data (`V15`):**
+  - `catalog_item(id, merchant_id, owner_scope_kind, owner_scope_id, name 1–120, tax_category, temp, default_course, base_price_cents bigint >= 0, currency fk, version, archived_at)`;
+  - `price_level`, `catalog_price_level_price(item_id, price_level_id, price_cents)`;
+  - `catalog_price_override(item_id, location_id, price_cents)`, pk `(item_id, location_id)`;
+  - triggers keep every row inside one merchant (as V9).
+  - `catalog_target` waits for B7 (publish), since nothing reads targets before then.
+- **API:**
+  - `GET/POST /admin/catalog/items`, `GET/PATCH /admin/catalog/items/{id}`, `POST …/{id}/archive`;
+  - `PUT/DELETE /admin/catalog/items/{id}/price-overrides/{locationId}` `{priceCents}`;
+  - `GET/POST/PATCH /admin/price-levels`, `PUT/DELETE /admin/catalog/items/{id}/price-levels/{levelId}`;
+  - `GET /admin/catalog/items/{id}/prices?locationId=` returns the resolved price and where it came from (`OVERRIDE`, `LEVEL`, `BASE`).
+- **Audit:** `CATALOG_ITEM_CREATED`, `_UPDATED` (before/after), `_ARCHIVED`, `PRICE_OVERRIDE_SET`, `PRICE_OVERRIDE_REMOVED`, `PRICE_LEVEL_*`.
+- **Tests:**
+  - `CatalogPriceTest.overrideBeatsPriceLevelBeatsBase`, `.priceIsLongCentsWithCurrencyMatchingLocation`
+  - `CatalogItemIT.staleIfMatchReturns412`, `.missingIfMatchReturns428`, `.targetOutsideUserScopeIs403`, `.foreignItemIs404`
+  - `.menuEditWithoutPriceEditCannotChangePrice`, `.groupOwnedItemNotEditableByOtherGroupAdmin`
+  - `.archivedItemIsFrozen`, `.everyChangeWritesOneAuditEvent`
+  - `PriceLevelIT.locationOnLevelGetsLevelPrice`, `.archivedLevelFallsBackToBase`
+
+Open questions for the owner:
+1. Should a GM (one store) be able to set their own store's price? (Draft: no, GMs lack `PRICE_EDIT`; owner can grant a custom role.)
+2. Add price levels now, or only per-location overrides (simpler, what Square does)? (Draft: both.)
+3. Can a location-owned item exist (a store's own special), or only business/group items? (Draft: yes, allowed.)

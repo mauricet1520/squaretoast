@@ -284,3 +284,35 @@ B1c — first owner, with no public sign-up (R4, R11)
 Open questions for the owner:
 1. Require MFA for every back-office user? (recommended)
 2. Add passkeys (WebAuthn) later? Codes first either way.
+
+## 10. Draft — B4 location groups (NOT approved yet)
+
+Why: groups exist in the database since V9 (B2 uses them for group-scoped grants), but nobody can create or change one yet. Multi-location owners (the Toast/Square group customers) need this before group menus (B5–B7).
+
+- **Who may change groups:** creating, renaming, archiving and changing members needs `LOCATION_EDIT` **and** `STAFF_MANAGE` at merchant scope (in practice the owner). Reason: adding a location to a group silently gives everyone with a grant on that group power over the new location, so a group admin must not be able to widen their own reach.
+- **Who may read:** `GET /admin/location-groups` lists every group for a merchant-scope caller; anyone else sees only the groups they hold a grant on. Foreign ids are 404 with an empty body, as in B2.
+- **Archive, never delete (as Toast):** `archived_at` is set; the group and its history stay.
+  - **An archived group's grants stop applying.** `AdminAccess.groupsOf` skips archived groups, so a GM granted on an archived group loses access to its locations.
+  - Archived groups can't take new members or new grants (409); unarchive is out of scope.
+- **Names:** 1–80 chars, unique per merchant among live groups (partial unique index on `lower(name) where archived_at is null`).
+- **Data (`V14`, since kds-ops holds V12/V13):** the partial unique index, plus a `check (length(name) between 1 and 80)`.
+- **API:**
+  - `GET /admin/location-groups`, `GET /admin/location-groups/{id}` (with member ids);
+  - `POST /admin/location-groups` `{name, locationIds}`;
+  - `PATCH /admin/location-groups/{id}` `{name}`;
+  - `PUT /admin/location-groups/{id}/locations/{locationId}` and `DELETE …` for membership;
+  - `POST /admin/location-groups/{id}/archive`.
+- **Audit:** `GROUP_CREATED`, `GROUP_RENAMED`, `GROUP_ARCHIVED`, `GROUP_MEMBER_ADDED`, `GROUP_MEMBER_REMOVED`, written in the same transaction.
+- **Tests:**
+  - `LocationGroupIT.ownerCreatesRenamesAndArchives`
+  - `.archiveHidesFromTargetsButKeepsHistory`
+  - `.archivedGroupGrantsNoLongerApply`
+  - `.groupAdminCannotAddALocationToTheirOwnGroup`
+  - `.locationInOtherMerchantRejected` (404, nothing written)
+  - `.duplicateLiveNameIs409ButArchivedNameIsReusable`
+  - `.nonOwnerSeesOnlyTheirGroups`
+  - `.everyChangeWritesOneAuditEvent`
+
+Open questions for the owner:
+1. Should a group admin be allowed to rename their own group? (Draft says no; only the owner changes groups.)
+2. Can a location belong to more than one group? (V9 allows it, Toast allows it. Draft keeps it.)

@@ -88,7 +88,7 @@ Impact = how often a busy kitchen hits it × how bad it is when missing.
 | 9 | No kitchen load → online quote time / throttling | Online orders flood a slammed kitchen. Feeds guest-online session. | K9 |
 | 10 | No speed-of-service metrics | Operators manage what they measure; feeds back-office session. | K10 |
 
-## 5. Data model changes (Flyway V8+ — one migration per slice)
+## 5. Data model changes (Flyway V12+ — one migration per slice; V8–V11 belong to the admin-auth slices)
 
 All money untouched. All times `timestamptz`; durations `int` seconds. Append-only where it records history.
 
@@ -267,7 +267,7 @@ Order: K1 → K2 → K3 → K4 → K5 → K6 → K7 → K8 → K9 → K10. K1 an
 
 ### 10.1 K1 — ticket timers (done 2026-11-27)
 
-Commits bb2df24 (RED), 40b366e, 24ad982, 0c15d1a (RED), 86d2dfa. `course.fired_at` (V8, backfilled from
+Commits bb2df24 (RED), 40b366e, 24ad982, 0c15d1a (RED), 86d2dfa. `course.fired_at` (V12, backfilled from
 `course_transition`), `kds_alert_policy` (one location default, per-station overrides, `late > warn`),
 `GET /kds/settings`, `serverTime` on the board. Web: `timers.ts` (skew, age bands, m:ss, late bell that stays quiet
 when the timers themselves change). 197 backend ITs and 78 web tests pass. Changes from the plan: `serverTime` is

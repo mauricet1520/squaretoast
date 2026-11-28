@@ -177,6 +177,30 @@ class KitchenTaskIT {
     }
 
     @Test
+    void aStationOfAnotherLocationNeverGetsWorkFromThisKitchen() {
+        UUID foreign = d.station(m.location(), "Grill");
+        d.route(burger, foreign); // a bad routing row, e.g. from a menu copied between locations
+        UUID order2 = UUID.randomUUID();
+        UUID mains2 = UUID.randomUUID();
+        HttpResponse<String> r = d.sync(pos.token(), List.of(d.orderPlaced(UUID.randomUUID(), order2, loc,
+                Map.of(1, mains2), List.of(new Line(burger, 1, 1, 1, 1500)))));
+        assertThat(DeviceFixture.results(r).values()).allMatch(v -> v.get(0).equals("APPLIED"));
+        assertThat(count("select count(*) from kitchen_task where station_id = ?", foreign)).isZero();
+        assertThat(taskStates(mains2)).containsExactly("Grill:WAITING,Pass:WAITING");
+    }
+
+    @Test
+    void aRecallOnAServedCourseIsRefusedAndChangesNothing() {
+        d.transition(kds.token(), mains, "FIRE", "HOLD");
+        d.stationBump(kds.token(), mains, grill);
+        d.stationBump(kds.token(), mains, pass);
+        assertThat(d.transition(kds.token(), mains, "SERVE", "READY").statusCode()).isEqualTo(200);
+
+        assertThat(d.stationRecall(kds.token(), mains, grill).statusCode()).isEqualTo(409);
+        assertThat(taskStates(mains)).containsExactly("Grill:DONE,Pass:DONE");
+    }
+
+    @Test
     void anotherLocationCannotBumpAndStationsMustBelongToTheLocation() {
         d.transition(kds.token(), mains, "FIRE", "HOLD");
         UUID other = m.location();

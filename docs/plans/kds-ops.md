@@ -1,0 +1,264 @@
+# KDS and kitchen operations — parity plan (pending approval)
+
+Goal: a browser KDS that a high-volume, full-service, multi-location kitchen picks over Toast KDS or Square KDS.
+Scope: `/web-kds-qr/src/kds`, `backend/.../kds`, `backend/.../order/KdsTickets`, `backend/.../realtime`, kitchen
+parts of `/android-pos/.../hub`. Online-ordering screens belong to the guest-online session; reports screens belong
+to the back-office session. This plan only defines the kitchen data they read.
+
+Status: plan only. No production code until approved. Each slice is strict TDD (RED tests committed first).
+
+---
+
+## 1. What exists today (2026-11-27)
+
+| Area | Today | Where |
+|---|---|---|
+| Ticket | One ticket per fired **course**: table, course no, state, lines (name, qty, station, modifier names). No times, no flags, no notes, no seat. | `order/KdsTickets.java`, `kds/board.ts` |
+| Board | Snapshot `GET /kds/board` (max 200) + SSE `/kds/stream` with one-time ticket and `lastEventId` replay. Gap-free, ordered (per-location lock + event log). | `kds/KdsController.java`, `realtime/*` |
+| Actions | Course-level only: FIRED→BUMP→READY→SERVE, RECALL back. Optimistic `expectedFrom`, 409 → refetch. | `shared/course.ts`, `KdsController.transition` |
+| Stations | `kds_station(id, location_id, name)`, `menu_item.kds_station_id` (one station per item). Station picker filters lines **client-side**. No expo role, no per-station bump. | `V1__baseline.sql:130,158`, `board.ts ticketsFor` |
+| 86ing | Atomic decrement at commit (`OrderCommitService`), manual 86 (`EightySixService`), `availability` topic. | `menu/*`, `order/OrderCommitService.java` |
+| Courses / fire | Course state machine shared by backend, Android and web (`shared-test-vectors`). Fire/hold from POS only. | `shared/course.ts` |
+| LAN hub | Android `HubForegroundService` + Ktor `HubServer`: mDNS, QR pairing URL, SSE `course` events. **Hub events carry only `courseId` + state; lines are empty** — offline KDS shows blank tickets. | `pos/hub/*`, `KdsApp.tsx` hub branch |
+| Alerts | New-ticket bell (Web Audio, unlocked by "Start shift"). Guest-order "awaiting" notice. | `kds/bell.ts` |
+| Layout | Auto-fill grid, 260 px cards, mouse/touch buttons. No bump-bar keys, no density modes. | `styles.css:89` |
+| Missing | Timers, color alerts, all-day, expo, item bump, rush/VIP, allergens, notes, printers, prep-time firing, throttling, speed reports. | — |
+
+## 2. What Toast and Square do (public docs)
+
+- **Stations and expo.** Toast: each device is *expediter* or *prep station*; a prep station's "Send to" is station, expo
+  or both; if nothing sends to expo, everything does. Square: stations route by category; expo sees items prep finished,
+  can recall to expo, prep or both; "complete on expo" can clear one device or every station.
+- **Timers.** Square: yellow and red thresholds in minutes, per location; new-ticket sound toggle. Toast shows ticket
+  time (sent) separately from fire time.
+- **All day.** Toast: grouped by item, or by item + modifier; optional "include held items". Square: one count per item,
+  optional split into fired vs held.
+- **Courses.** Square: fire held courses from expo (setting), whole courses only, not offline. Toast: automated and
+  expediter course firing.
+- **Fire by prep time.** Toast: per-item prep seconds; items wait greyed/italic on expo and auto-fire so a course
+  finishes together; expo may override. KDS only, not printers. Square: staggered prep times are per-device, not synced.
+- **Modifiers / allergens.** Square: per-modifier KDS colour; "modifier highlighting" that dims the item name and hides
+  unrouted modifiers. No first-class allergen flag on Square (community request open).
+- **Printers.** Square printer profiles filter by category and source device; KDS tickets are not auto-printed.
+- **Throttling.** Toast quote-time strategies: Manual, SmartQuote, Kitchen Capacity (orders or items per 15 min, applies
+  to all channels), Order Price; throttle delay adds to prep time.
+- **Offline.** Toast KDS keeps working on the LAN through a hardwired local hub; same subnet only; no online orders;
+  reports fill in after resync. Square cannot fire courses offline.
+- **Speed of service.** Neither publishes a clear per-station KDS timing report; Square has drive-thru speed reports.
+  This is a place to lead.
+
+Sources: [Toast KDS overview](https://doc.toasttab.com/doc/platformguide/platformKDSOverview.html),
+[Toast fire by prep time](https://doc.toasttab.com/doc/platformguide/adminFireByPrepTime.html),
+[Toast ticket vs fire times](https://doc.toasttab.com/doc/platformguide/adminInterpretingTicketTimes.html),
+[Toast all-day totals](https://doc.toasttab.com/doc/platformguide/adminReportingTotalsKDS.html),
+[Toast course firing](https://support.toasttab.com/en/article/Automated-and-Expediter-Course-Firing),
+[Toast quote time strategies](https://doc.toasttab.com/doc/platformguide/adminQuoteTimeStrategies.html),
+[Toast throttling](https://support.toasttab.com/en/article/Managing-Online-Order-Volume-Throttling-Orders-1492627940253),
+[Toast offline KDS](https://doc.toasttab.com/doc/platformguide/platformOfflineKDSDevices.html),
+[Toast offline local sync](https://doc.toasttab.com/doc/platformguide/platformOfflineModeLocalSync.html),
+[Square KDS setup](https://squareup.com/help/us/en/article/7944-get-started-with-square-kds-android),
+[Square coursing](https://squareup.com/help/us/en/article/7748-coursing-with-square-kds),
+[Square printer profiles](https://squareup.com/help/us/en/article/8245-set-up-printer-profiles),
+[Square allergen request](https://community.squareup.com/t5/Feature-Requests/Is-there-a-way-to-emphasize-or-highlight-a-food-al/idi-p/674026).
+Some Square community threads are years old; re-check before claiming parity in marketing.
+
+## 3. Where we beat them (design stance)
+
+1. **Allergens are first-class**, not a coloured modifier: structured, red, pinned to the top of the line, never hidden by
+   modifier filtering, and printed on fallback tickets.
+2. **Offline is complete**: the Android hub carries full tickets, item bumps, timers and all-day, so a cloud outage on
+   Friday at 8 pm changes nothing in the kitchen. Courses can be fired offline (Square cannot).
+3. **Per-station speed of service** from append-only events, free, on every plan.
+4. **Zero install, any screen**: any browser, any TV, keyboard bump bars, no proprietary hardware.
+
+## 4. Gap list, ranked by impact
+
+Impact = how often a busy kitchen hits it × how bad it is when missing.
+
+| # | Gap | Why it matters | Slice |
+|---|---|---|---|
+| 1 | **Offline hub tickets are empty** (no lines, table, modifiers) | Any internet blip at peak blinds the line. Toast's whole offline pitch. | K2 |
+| 2 | **No expo screen, no per-station item bump** | Multi-station kitchens cannot run: grill can't bump its steak without bumping the salad. Core Toast/Square feature. | K3 |
+| 3 | **No timers or colour alerts** | Cooks can't see late tickets; managers can't push the line. Table stakes. | K1 |
+| 4 | **No allergen, note, rush/VIP or modifier highlighting** | Safety risk and missed specials; Square's newest feature area. | K4 |
+| 5 | **No all-day counts** (fired + held) | Line cooks batch by all-day; every competitor has it. | K5 |
+| 6 | No kitchen printer fallback | Screens die; health-dept and old-school expos want paper. | K7 |
+| 7 | No keyboard bump bar / large-screen density modes | Grease, gloves, 32" screens; mouse buttons don't work on a line. | K6 |
+| 8 | No fire by prep time / expo fire | Courses finish unevenly; Toast sells this hard. | K8 |
+| 9 | No kitchen load → online quote time / throttling | Online orders flood a slammed kitchen. Feeds guest-online session. | K9 |
+| 10 | No speed-of-service metrics | Operators manage what they measure; feeds back-office session. | K10 |
+
+## 5. Data model changes (Flyway V8+ — one migration per slice)
+
+All money untouched. All times `timestamptz`; durations `int` seconds. Append-only where it records history.
+
+```sql
+-- K1: when the kitchen got it. Derived once from course_transition, stored for fast boards.
+alter table course add column fired_at timestamptz;          -- first FIRE, kept across UNFIRE→FIRE
+create table kds_alert_policy (                               -- per location, overridable per station
+    location_id   uuid not null references location (id),
+    station_id    uuid references kds_station (id),
+    warn_after_s  int not null default 480  check (warn_after_s > 0),
+    late_after_s  int not null default 900  check (late_after_s > warn_after_s),
+    unique nulls not distinct (location_id, station_id)
+);
+
+-- K3: stations get a role and routing; one item can go to many stations.
+alter table kds_station add column kind text not null default 'PREP' check (kind in ('PREP', 'EXPO'));
+alter table kds_station add column send_to text not null default 'BOTH' check (send_to in ('STATION', 'EXPO', 'BOTH'));
+alter table kds_station add column sort_no int not null default 0;
+create table menu_item_station (                              -- replaces the single menu_item.kds_station_id
+    menu_item_id uuid not null references menu_item (id),
+    station_id   uuid not null references kds_station (id),
+    primary key (menu_item_id, station_id)
+);
+-- backfill from menu_item.kds_station_id; keep the column read-only one release, then drop.
+alter table device add column kds_station_id uuid references kds_station (id);  -- what this screen shows
+
+-- One work item per (line, station). State is current; history is in kitchen_task_event.
+create table kitchen_task (
+    id             uuid primary key,
+    order_line_id  uuid not null references order_line (id),
+    station_id     uuid not null references kds_station (id),
+    state          text not null default 'WAITING' check (state in ('WAITING', 'COOKING', 'DONE')),
+    version        bigint not null default 0,
+    unique (order_line_id, station_id)
+);
+create table kitchen_task_event (                             -- append-only (trigger like course_transition)
+    seq        bigserial primary key,
+    task_id    uuid not null references kitchen_task (id),
+    from_state text not null, to_state text not null,
+    device_id  uuid, actor_id uuid,
+    at         timestamptz not null default now()
+);
+
+-- K4: flags, notes, allergens.
+alter table orders add column priority text not null default 'NORMAL' check (priority in ('NORMAL', 'RUSH', 'VIP'));
+alter table order_line add column kitchen_note text check (length(kitchen_note) <= 140);
+create table allergen (code text primary key, label text not null);   -- seeded: FDA big 9 + common extras
+create table order_line_allergen (
+    order_line_id uuid not null references order_line (id),
+    allergen_code text not null references allergen (code),
+    primary key (order_line_id, allergen_code)
+);
+alter table modifier_option add column kds_highlight text check (kds_highlight in ('NONE', 'BOLD', 'RED', 'BLUE'));
+
+-- K7: printers.
+create table kitchen_printer (
+    id uuid primary key, location_id uuid not null references location (id),
+    station_id uuid references kds_station (id), host inet not null, port int not null default 9100,
+    mode text not null default 'FALLBACK' check (mode in ('ALWAYS', 'FALLBACK', 'OFF'))
+);
+
+-- K8: prep time.
+alter table menu_item add column prep_s int check (prep_s between 0 and 7200);
+alter table kitchen_task add column fire_at timestamptz;      -- null = now; WAITING until fire_at
+
+-- K9: capacity.
+create table kitchen_capacity (
+    location_id uuid primary key references location (id),
+    items_per_15m int check (items_per_15m > 0), orders_per_15m int check (orders_per_15m > 0)
+);
+```
+
+Board indexes: `kitchen_task (station_id) where state <> 'DONE'`, `course (fired_at) where state in ('FIRE','PREPPING','READY')`.
+
+## 6. Event changes
+
+| Topic | Payload (cloud and hub identical) | When |
+|---|---|---|
+| `course` (v2) | Ticket + `firedAt`, `priority`, `seat`, per-line `tasks[{station, state}]`, `allergens[]`, `note`, modifier `highlight` | Course transition (as today) |
+| `task` (new) | `{taskId, courseId, lineId, station, state, version, at}` — small, for item bumps | Station bumps or recalls an item |
+| `kitchen` (new) | `{station, open, late, avgCookS}` per station, debounced 5 s | Feeds expo header and K9 |
+| `availability` | unchanged | 86 / decrement |
+
+Rules:
+- Ticket payloads stay in `KdsTickets` so the snapshot and the stream build the same shape (one builder, one test).
+- Times come from the server (or hub) clock; the browser shows `now - firedAt` using a skew offset taken from the
+  `Date` header of the snapshot. No client clock in the data.
+- New fields are additive; old clients ignore them. `shared-test-vectors` gains `kitchen_task` transitions so
+  backend, hub (Kotlin) and web agree: `WAITING→COOKING (fire)`, `COOKING→DONE (bump)`, `DONE→COOKING (recall)`.
+- Course becomes READY automatically when every task with `send_to` ≠ STATION-only is DONE, or by expo bump
+  (expo bump marks all tasks DONE). Course RECALL from expo returns chosen stations' tasks to COOKING.
+- Hub: `HubServer` gets the same `course` v2 and `task` payloads built from Room (needs the Room join that
+  §11.4 of the architecture plan left open). The KDS client then has one code path for both modes.
+
+## 7. Thin TDD slices
+
+Each slice: RED tests committed, then minimal code, `./gradlew :backend:check` (one Gradle run at a time),
+`npm test` in `web-kds-qr`, sonnet audit vs `CLAUDE.md`, stop and `/compact`.
+
+**K1 — Timers and colour alerts.** RED: `KdsTicketsTest` ticket has `firedAt` = first FIRE, unchanged by UNFIRE→FIRE;
+`board.test.ts` `ageBand(ticket, now, policy)` → `ok|warn|late`; skew test; policy endpoint returns location default
+and station override. Code: `course.fired_at`, policy table + `GET /kds/settings`, card colour + mm:ss timer, oldest
+first, late tickets pulse once and re-ring the bell.
+
+**K2 — Full tickets on the LAN hub.** RED: Kotlin `HubServerTest` — SSE `course` event after a POS fire carries table,
+lines, modifiers, firedAt; hub snapshot equals cloud `KdsTickets` shape for the same order (shared vector JSON);
+web `stream.test.ts` hub branch no longer blanks lines. Code: Room join in `CourseBoard`, shared serializer.
+
+**K3 — Stations, expo and item bump.** RED: commit creates one `kitchen_task` per (line, routed station); routing
+from `menu_item_station`; `send_to=EXPO` lines skip prep screens; task transitions vs shared vectors; expo bump
+completes the course; station recall; 409 on stale version; device bound to a station sees only its tasks
+(server-side filter, not client). Web: expo view shows per-line station chips (done/pending) and "3/4 stations".
+Code: migration + backfill, `POST /kitchen-tasks/{id}/transitions`, `task` topic, station binding at enroll.
+
+**K4 — Allergens, notes, rush/VIP, modifier highlight.** RED: allergens on a line are always in the payload and never
+removed by station filtering; RUSH/VIP sort before NORMAL within the same age band; note ≤140 chars validated at
+commit; highlight passes through. Web: allergen row first, red, icon + text (not colour alone, WCAG). POS input of these
+fields is the POS-UI session's job — hand-over note left in the shared folder.
+
+**K5 — All-day counts.** RED (pure TS): `allDay(board, station, {groupBy: 'item'|'itemModifiers', includeHeld})` →
+counts with fired/held split; updates on every `task`/`course` event without a refetch. Held courses need HOLD tickets in
+the snapshot when `includeHeld` (server flag). Web: side rail or toggle view.
+
+**K6 — Bump bar and large-screen layouts.** RED: `keys.test.ts` keymap (1–9 select, Enter bump, R recall, ←/→ page,
+standard USB bump bars send these keys); focus never lost after an event. Layouts: `grid` (auto-fill), `rail`
+(horizontal, fixed-height columns, split long tickets "cont."), density S/M/L; 1080p and 4K checked; 64 px min touch
+targets; high-contrast theme. Settings stored per device on the server (not localStorage) so a swapped tablet keeps them.
+
+**K7 — Kitchen printer fallback.** RED: ESC/POS renderer (pure Kotlin) for a ticket incl. allergens, note, rush;
+`ALWAYS` prints on fire; `FALLBACK` prints when the station's KDS has missed 2 heartbeats (≥ 10 s) and reprints nothing
+already bumped; dedupe by (task id, version). Printing runs on the Android hub (raw TCP 9100 on the LAN), so it works
+offline. No cloud-to-printer path.
+
+**K8 — Fire by prep time and expo fire.** RED: in a course, `fire_at = courseFire + (maxPrep - itemPrep)`; tasks stay
+WAITING (greyed on expo, hidden on prep) until `fire_at`; scheduler fires within 1 s; expo override fires now;
+single-item courses fire immediately. Expo may fire held courses when the location allows it (offline too, via hub).
+
+**K9 — Kitchen load → online quote time.** RED: `KitchenLoad` from open tasks and capacity → `quoteMinutes` and
+`acceptNow|delayUntil` per 15-min bucket; same for all channels. Expose `GET /kitchen/load` (internal) and the
+`kitchen` topic. Guest-online session owns the guest-facing quote and pause; hand-over note in shared folder.
+
+**K10 — Speed-of-service data.** RED: from `course_transition` + `kitchen_task_event`: per ticket fire→ready,
+ready→served, per station cook time, late %, by daypart and channel; offline events from the hub merge in by event
+time without double counting (idempotent by hub seq). Back-office session builds the report screens on top.
+
+Order: K1 → K2 → K3 → K4 → K5 → K6 → K7 → K8 → K9 → K10. K1 and K2 are independent and small; K3 is the big one.
+
+## 8. Performance targets
+
+| Measure | Target | How tested |
+|---|---|---|
+| POS fire → KDS paint, LAN hub | p95 < 100 ms, p99 < 250 ms | Hub load test (K2), timestamps in event vs `performance.now()` |
+| POS fire → KDS paint, cloud | p95 < 300 ms same region | `SseRealtimeIT` timing assertion (loose) + staging probe |
+| Item bump → expo update | p95 < 100 ms LAN | K3 IT |
+| 86 / decrement → all screens | < 100 ms (CLAUDE.md) | existing availability IT |
+| Board snapshot, 200 open tickets | server < 50 ms, payload < 300 KB | `KdsTicketsTest` with seeded 200 courses; one query per board, no N+1 (today `withLines` is per-ticket — fix in K1) |
+| Render 80 visible tickets | < 16 ms per event (no full re-render) | Vitest + jsdom timing guard; keyed lists |
+| Peak volume per location | 600 tickets/hour, 12 KDS + 10 POS on one hub | K2 soak test, 2 h, no memory growth > 10 % |
+| Reconnect and replay | < 1 s to live after Wi-Fi drop | `stream.test.ts` + hub IT |
+| Printer fallback | prints < 5 s after 2 missed heartbeats | K7 test with fake clock |
+| Prep-time auto-fire | within 1 s of `fire_at` | K8 fake-clock test |
+| Low-end screen | 60 fps scroll on a 2019 Android TV browser / Fire TV | manual check, recorded |
+
+## 9. Risks and open questions
+
+1. Moving from `menu_item.kds_station_id` to `menu_item_station` touches menu admin (back-office session). Proposal:
+   backfill and keep both for one release.
+2. Hub needs Room data for tickets; the POS-UI session owns Room schema. Coordinate before K2.
+3. Allergen capture on the POS and online menu (POS-UI, guest-online). This plan only carries and shows them.
+4. Hub clock vs cloud clock for offline timers and speed data: hub is the source of truth while offline; events carry
+   hub time and hub seq; cloud keeps both on resync.
+5. ESC/POS printer models vary; start with Epson TM-T88/TM-U220 (impact for hot lines) command set.
+6. Bump bars: support USB HID keyboard-mode bars only; no vendor drivers (no hardware lock-in).

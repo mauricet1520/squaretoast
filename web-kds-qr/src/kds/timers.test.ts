@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ageBand, ageSeconds, DEFAULT_TIMERS, formatAge, newlyLate, policyFor, skewMs, type KdsSettings } from './timers';
+import { ageBand, ageSeconds, DEFAULT_TIMERS, formatAge, lateBell, newlyLate, policyFor, skewMs, timersKey, type KdsSettings } from './timers';
 
 const settings: KdsSettings = {
   warnAfterSeconds: 300,
@@ -52,5 +52,31 @@ describe('KDS ticket timers (K1)', () => {
     // c4 is new to the board and already late (e.g. after a reconnect): the new-ticket bell covers it.
     expect(newlyLate(before, after)).toEqual(['c1']);
     expect(newlyLate(after, after)).toEqual([]);
+  });
+
+  describe('late bell', () => {
+    const warn = new Map([['c1', 'warn']] as const);
+    const late = new Map([['c1', 'late']] as const);
+    const defaults = timersKey(null, null);
+
+    it('rings when time passing makes a ticket late under the same timers', () => {
+      expect(lateBell({ key: defaults, bands: warn }, { key: defaults, bands: late })).toBe(true);
+      expect(lateBell({ key: defaults, bands: late }, { key: defaults, bands: late })).toBe(false);
+    });
+
+    it('stays quiet when the location timers arrive and make a ticket late at once', () => {
+      const loaded = timersKey(settings, null);
+      expect(loaded).not.toBe(defaults);
+      expect(lateBell({ key: defaults, bands: warn }, { key: loaded, bands: late })).toBe(false);
+    });
+
+    it('stays quiet when the screen switches to a station with shorter timers', () => {
+      expect(lateBell({ key: timersKey(settings, null), bands: warn }, { key: timersKey(settings, 'Grill'), bands: late })).toBe(false);
+    });
+
+    it('treats two stations with the same timers as different screens', () => {
+      const same: KdsSettings = { ...settings, stations: [{ station: 'Fryer', warnAfterSeconds: 300, lateAfterSeconds: 600 }] };
+      expect(timersKey(same, 'Fryer')).not.toBe(timersKey(same, null));
+    });
   });
 });

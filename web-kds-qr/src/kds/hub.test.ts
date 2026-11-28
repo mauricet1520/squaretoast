@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyEvent, emptyBoard, ticketsFor } from './board';
-import { fromHubEvent } from './hub';
+import { fromHubEvent, firstFire } from './hub';
 
 // What the Android LAN hub sends on its `course` stream (K2a): the cloud ticket plus hubSeq and the hub's time.
 const event = {
@@ -33,6 +33,15 @@ describe('LAN hub tickets (K2a)', () => {
   it('shows the lines on the board, not a blank ticket', () => {
     const b = applyEvent(emptyBoard(), 1, fromHubEvent(event).ticket);
     expect(ticketsFor(b, null)[0]?.lines.map((l) => l.name)).toEqual(['Hanger steak']);
+  });
+
+  it('rings for a fired ticket once per screen session, not again when a reconnect replays it', () => {
+    const rung = new Set<string>();
+    const fired = fromHubEvent(event).ticket;
+    expect(firstFire(rung, fired)).toBe(true);
+    expect(firstFire(rung, fired)).toBe(false); // the snapshot after a reconnect
+    expect(firstFire(rung, { ...fired, courseId: 'course-2', state: 'HOLD' })).toBe(false);
+    expect(firstFire(rung, { ...fired, courseId: 'course-2' })).toBe(true);
   });
 
   it('copes with an older hub that sends only the course state', () => {

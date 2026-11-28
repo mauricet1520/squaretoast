@@ -98,6 +98,20 @@ class KitchenFeedTest {
     }
 
     @Test
+    fun aBrokenKitchenFeedNeverFailsWhatRoomSaved() = runBlocking {
+        val broken = object : KitchenFeed {
+            override suspend fun placed(tickets: List<HubTicket>) = throw IllegalStateException("hub down")
+            override suspend fun moved(courseId: String, state: CourseState) = throw IllegalStateException("hub down")
+        }
+        val repo = OrderRepository(db, clock, broken)
+        val cmd = order()
+        repo.placeOrder(cmd) // must not throw: the order is saved and will sync
+        assertTrue(db.orderDao().order(cmd.orderId.toString()) != null)
+        val mains = db.orderDao().courses(cmd.orderId.toString()).single { it.number == 1 }.id
+        assertEquals(CourseState.FIRED, repo.transitionCourse(UUID.randomUUID(), mains, CourseAction.FIRE))
+    }
+
+    @Test
     fun aCourseMoveIsFedAfterItIsSaved() = runBlocking {
         val cmd = order()
         repo.placeOrder(cmd)

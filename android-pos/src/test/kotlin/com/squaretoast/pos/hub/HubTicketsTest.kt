@@ -5,6 +5,9 @@ import com.squaretoast.pos.domain.CourseState
 import io.ktor.client.plugins.sse.SSE
 import io.ktor.client.plugins.sse.sse
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.runBlocking
@@ -97,6 +100,20 @@ class HubTicketsTest {
 
         feed.moved("course-404", CourseState.FIRED) // a course the hub never saw: nothing to show, nothing breaks
         assertNull(board.ticket("course-404"))
+    }
+
+    @Test
+    fun aStalledSubscriberNeverBlocksThePos() = runBlocking {
+        board.register(mains)
+        val stalled = launch(Dispatchers.Default) { board.events.collect { awaitCancellation() } } // reads one event, then hangs
+        withTimeout(5_000) { board.subscribers.first { it > 0 } }
+        try {
+            withTimeout(5_000) {
+                repeat(2_000) { i -> board.moved("course-1", if (i % 2 == 0) CourseState.FIRED else CourseState.HOLD) }
+            }
+        } finally {
+            stalled.cancel()
+        }
     }
 
     @Test

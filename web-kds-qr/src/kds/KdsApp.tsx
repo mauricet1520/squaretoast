@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, call, store } from '../shared/api';
 import { type CourseAction, type CourseState } from '../shared/course';
 import { Bell } from './bell';
-import { applyEvent, emptyBoard, fromSnapshot, ticketsFor, type Board, type Ticket } from './board';
+import { applyEvent, emptyBoard, fromSnapshot, stationChips, stationWork, ticketsFor, type Board, type Ticket } from './board';
 import { firstFire, fromHubEvent, type HubEvent } from './hub';
 import { takePairingToken } from './pairing';
 import { ReconnectingStream } from './stream';
@@ -197,16 +197,32 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
         await call(`/course/${encodeURIComponent(t.courseId)}/transition`, { body: { action }, token: mode.token });
       }
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409 && mode.kind === 'cloud') {
-        // Someone else moved it first; the stream brings the current state, a fresh board makes sure.
-        const snap = await call<Snapshot>('/kds/board', { token: mode.token });
-        setSkew(skewMs(snap.serverTime, Date.now()));
-        setBoard(fromSnapshot(snap.tickets, Math.max(snap.lastSeq, boardRef.current.lastSeq)));
-      }
+      await resyncOnConflict(err);
     }
   }
 
-  const stations = [...new Set([...board.tickets.values()].flatMap((t) => t.lines.map((l) => l.station)).filter((s): s is string => s !== null))].sort();
+  /** K3: this screen's station bumps or recalls its own part of the course (cloud only; the hub has no tasks yet). */
+  async function actAtStation(t: Ticket, stationId: string, action: 'BUMP' | 'RECALL') {
+    if (mode.kind !== 'cloud') return;
+    try {
+      await call(`/courses/${encodeURIComponent(t.courseId)}/stations/${encodeURIComponent(stationId)}/${action === 'BUMP' ? 'bump' : 'recall'}`,
+        { body: {}, token: mode.token });
+    } catch (err) {
+      await resyncOnConflict(err);
+    }
+  }
+
+  /** Someone else moved it first; the stream brings the current state, a fresh board makes sure. */
+  async function resyncOnConflict(err: unknown) {
+    if (err instanceof ApiError && err.status === 409 && mode.kind === 'cloud') {
+      const snap = await call<Snapshot>('/kds/board', { token: mode.token });
+      setSkew(skewMs(snap.serverTime, Date.now()));
+      setBoard(fromSnapshot(snap.tickets, Math.max(snap.lastSeq, boardRef.current.lastSeq)));
+    }
+  }
+
+  const stations = [...new Set([...board.tickets.values()].flatMap((t) =>
+    t.lines.flatMap((l) => [l.station, ...(l.tasks ?? []).map((k) => k.station)])).filter((s): s is string => s !== null))].sort();
   const tickets = ticketsFor(board, station);
   const timers = policyFor(settings, station);
   const bands = new Map(tickets.map((t) => [t.courseId, t.state === 'FIRED' ? ageBand(ageSeconds(t.firedAt, now, skew), timers) : 'ok'] as const));
@@ -265,10 +281,21 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
                   </li>
                 ))}
               </ul>
+              {station === null && stationChips(t).length > 0 && (
+                <ul class="chips" aria-label="Stations">
+                  {stationChips(t).map((c) => (
+                    <li key={c.station} class={c.done ? 'chip done' : 'chip'}>{c.done ? '✓ ' : ''}{c.station}</li>
+                  ))}
+                </ul>
+              )}
               <div class="actions">
-                {KITCHEN[t.state].map((a) => (
-                  <button key={a} onClick={() => void act(t, a)}>{LABEL[a]}</button>
-                ))}
+                {(() => {
+                  const work = mode.kind === 'cloud' ? stationWork(t, station) : null;
+                  if (work !== null) {
+                    return <button onClick={() => void actAtStation(t, work.stationId, work.action)}>{work.action === 'BUMP' ? 'Bump' : 'Recall'}</button>;
+                  }
+                  return KITCHEN[t.state].map((a) => <button key={a} onClick={() => void act(t, a)}>{LABEL[a]}</button>);
+                })()}
               </div>
             </li>
           ))}

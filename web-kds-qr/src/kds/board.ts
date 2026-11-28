@@ -1,6 +1,18 @@
 import type { CourseState } from '../shared/course';
 
-export type TicketLine = { lineId: string; name: string; qty: number; station: string | null; modifiers: string[] };
+export type TaskState = 'WAITING' | 'COOKING' | 'DONE';
+
+/** K3: a line's work at one station. The cloud sends these; the LAN hub does not yet (K2b). */
+export type StationTask = { stationId: string; station: string; state: TaskState };
+
+export type TicketLine = {
+  lineId: string;
+  name: string;
+  qty: number;
+  station: string | null;
+  modifiers: string[];
+  tasks?: StationTask[];
+};
 
 /** One fired course as the kitchen sees it; every `course` event carries the whole ticket. */
 export type Ticket = {
@@ -12,6 +24,9 @@ export type Ticket = {
   /** Server time the course first reached the kitchen (ISO-8601); null when unknown, e.g. on the LAN hub. */
   firedAt: string | null;
   lines: TicketLine[];
+  /** K3: stations with work on this course, and how many have finished it. */
+  stationsDone?: number;
+  stationsTotal?: number;
 };
 
 export type Board = { lastSeq: number; tickets: ReadonlyMap<string, Ticket> };
@@ -47,6 +62,38 @@ export function ticketsFor(board: Board, station: string | null): Ticket[] {
     return all;
   }
   return all
-    .map((t) => ({ ...t, lines: t.lines.filter((l) => l.station === station) }))
+    .map((t) => ({ ...t, lines: t.lines.filter((l) => l.station === station || (l.tasks ?? []).some((k) => k.station === station)) }))
     .filter((t) => t.lines.length > 0);
+}
+
+function tasksAt(t: Ticket, station: string): StationTask[] {
+  return t.lines.flatMap((l) => (l.tasks ?? []).filter((k) => k.station === station));
+}
+
+/**
+ * What a station screen can do with this ticket: Bump while any of its work is cooking, Recall once all of it is
+ * done. Null when the station has nothing here, the course is held, or the screen is expo (station null).
+ */
+export function stationWork(t: Ticket, station: string | null): { stationId: string; action: 'BUMP' | 'RECALL' } | null {
+  if (station === null) {
+    return null;
+  }
+  const mine = tasksAt(t, station);
+  const first = mine[0];
+  if (first === undefined) {
+    return null;
+  }
+  if (mine.some((k) => k.state === 'COOKING')) {
+    return { stationId: first.stationId, action: 'BUMP' };
+  }
+  return mine.every((k) => k.state === 'DONE') ? { stationId: first.stationId, action: 'RECALL' } : null;
+}
+
+/** Expo's view: one chip per station with work on the ticket, in the order the server lists them. */
+export function stationChips(t: Ticket): { station: string; done: boolean }[] {
+  const done = new Map<string, boolean>();
+  for (const k of t.lines.flatMap((l) => l.tasks ?? [])) {
+    done.set(k.station, (done.get(k.station) ?? true) && k.state === 'DONE');
+  }
+  return [...done].map(([station, d]) => ({ station, done: d }));
 }

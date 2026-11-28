@@ -95,6 +95,10 @@ input[type='radio'], input[type='checkbox'] { width: auto; margin-right: 8px; ac
 .ticket-head strong { font-size: 1.2rem; font-weight: 600; }
 .ticket-head .state { margin-left: auto; font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; padding: 4px 10px; border-radius: 999px; background: rgb(255 255 255 / 0.45); }
 .ticket.ready .ticket-head { background: var(--primary-container); color: var(--on-primary-container); }
+/* K3 expo: one chip per station; a done station is filled and ticked, not colour alone. */
+.chips { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px; margin: 8px 0 0; }
+.chip { font-size: 0.8rem; font-weight: 600; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--outline); }
+.chip.done { background: var(--primary-container); color: var(--on-primary-container); border-color: transparent; }
 /* K1 timers: amber at the warn time, red at the late time. The timer text and "Late" label carry it too, not colour alone. */
 .ticket-head .timer { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 1.1rem; }
 .ticket.age-warn { outline: 3px solid var(--warn); }

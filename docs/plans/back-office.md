@@ -223,33 +223,54 @@ B3 — audit (`V10__audit_event.sql`)
   - the IP limit needs the proxy's forwarded address once deployed;
   - a small timing gap between known and unknown emails.
 
-## 9. Draft — B1b two-step login (TOTP) and B1c first owner (NOT approved yet)
+## 9. Draft — B1b two-step login (TOTP) and B1c first owner (NOT approved yet; revised after review)
 
-Why first: §6 asks for MFA for OWNER and for anyone with PRICE_EDIT, TIPS_MANAGE or STAFF_MANAGE before an owner goes live. Toast and Square both offer app-based codes.
+Why: §6 wants MFA before an owner goes live. This draft was reviewed against RFC 6238, RFC 4226 and the OWASP MFA guidance. Its fixes are marked (R#).
 
-B1b — TOTP (RFC 6238: SHA-1, 30 s step, 6 digits; works with Google Authenticator, 1Password and Authy)
-- Data (`V11`):
-  - `app_user` gains `mfa_secret_enc bytea`, `mfa_enabled_at`, `mfa_last_step bigint` (blocks a code being reused).
-  - `mfa_recovery_code(user_id, code_hash, used_at)`: 10 one-time codes, Argon2id.
-  - `admin_session` gains `mfa_verified_at`.
-- Secret at rest: AES-256-GCM with a key from `SQUARETOAST_MFA_KEY` (env; the app refuses to start without it once any user has MFA). Key id stored, so keys can rotate.
-- TOTP is about 30 lines of JDK `Mac` HMAC-SHA1. We check against the RFC 6238 Appendix B vectors, which avoids adding a dependency. Codes from ±1 step are accepted, compared in constant time, and the same step can't be used twice.
-- Flow:
-  1. `POST /admin/session` stays as it is. For a user with MFA, the session starts *pending*: the reply says `mfaRequired: true`, and every admin route except `POST /admin/session/mfa` and `DELETE /admin/session` returns 401 until the code is checked.
-  2. `POST /admin/session/mfa {code}` checks the code, sets `mfa_verified_at`, and rotates the session token (a new cookie).
-  3. Setup: `POST /admin/me/mfa/setup` returns the `otpauth://` URI, shown as a QR in the web page. `POST /admin/me/mfa/confirm {code}` turns it on and returns the recovery codes once.
-  4. Enforcement: a user who holds OWNER, STAFF_MANAGE, PRICE_EDIT or TIPS_MANAGE anywhere, without MFA, can only reach the setup routes (403 `mfa_setup_required` elsewhere).
-- MFA failures count toward the same per email and address lock as passwords. Every step writes an audit event (`MFA_ENABLED`, `MFA_FAILED`, `MFA_RECOVERY_USED`).
-- Tests:
-  - `TotpTest.rfc6238VectorsMatch`, `.adjacentStepAcceptedButNotReused`
-  - `MfaIT.pendingSessionReachesOnlyTheMfaRoute`, `.verifyRotatesTheCookie`, `.recoveryCodeWorksOnce`, `.ownerWithoutMfaIsSentToSetup`, `.secretNeverReturnedAfterSetup`, `.failuresCountTowardTheLoginLock`
-  - `MfaCryptoTest.tamperedCiphertextIsRejected`
+**Decision for the owner:** require MFA for **every** back-office user. This is simpler and closes the "grant mid-session skips MFA" gap (R7). The alternative is to require it per request for anyone who holds OWNER, STAFF_MANAGE, PRICE_EDIT or TIPS_MANAGE, worked out through `PermissionResolver`, including custom and group grants.
 
-B1c — first owner of a merchant (there is no public sign-up, §8)
-- `./gradlew :backend:bootRun --args='--squaretoast.bootstrap.owner-email=…'` (or a one-off CLI runner) creates the owner with a random one-time setup link, stored hashed and valid 24 h. The owner sets a password and MFA on first visit.
-- No password is ever printed, logged or passed on the command line.
-- Tests: `BootstrapIT.setupLinkWorksOnceAndExpires`, `.refusesWhenMerchantAlreadyHasAnOwner`, `.neverLogsTheLink`.
+B1b — TOTP
+- **Data (`V11`):**
+  - `app_user` gains `mfa_secret_enc`, `mfa_key_id`, `mfa_enabled_at`, `mfa_last_step bigint`.
+  - `mfa_recovery_code(user_id, lookup_prefix, code_hash, used_at)`.
+  - `admin_session` gains `mfa_verified_at`, `pending boolean`, `mfa_failures int`.
+- **Secret:** 20 random bytes (160 bits, RFC 4226 R6), shown in Base32 in an `otpauth://totp/SquareToast:{email}?issuer=SquareToast` URI (R10).
+- **Encryption at rest:** AES-256-GCM with a random 96-bit nonce, and the user id as associated data, so a ciphertext copied to another user fails.
+  - The key comes from `SQUARETOAST_MFA_KEY`, recorded as `mfa_key_id` so keys can rotate.
+  - In prod the app refuses to start without the key. With no key, setup returns 503 (R9).
+- **Codes:** 6 digits, 30 s steps. We accept the current step and one step back only (R12).
+  - Reuse is blocked atomically: `update app_user set mfa_last_step = ? where id = ? and coalesce(mfa_last_step, -1) < ?`. 0 rows means failure (R3).
+  - Tests use the RFC 6238 Appendix B vectors (8 digits; we compare the last 6) and the RFC 4226 Appendix D HOTP vectors (R12).
+- **Pending session (R5, R6):**
+  - A right password for an MFA user creates a *pending* session: 5 min life, at most 5 code tries, and `mfaRequired: true` in the reply.
+  - `AdminAuthFilter` reads `pending` and allows only `POST /api/{v}/admin/session/mfa`, `GET /admin/session` (so the UI can show the code screen) and `DELETE /admin/session`.
+  - On a right code, the pending row is revoked and a new session row starts, with a new cookie and a new CSRF token. The 12 h limit counts from MFA.
+  - Sessions that already exist when a user turns MFA on are revoked.
+- **Brute force (R1, R3):**
+  - A right password writes `ok` to `admin_login_attempt` only once the code passes, so passing the password never resets the code-failure count.
+  - `POST /session/mfa` takes the same `pg_try_advisory_xact_lock` and the per email and address limit. Recovery-code tries count too.
+- **Enrollment (R2):** a user's first enrollment happens only inside the B1c setup link or an invite link, never from a password-only session.
+  - To re-enroll or make new recovery codes, you need a current code or a recovery code.
+  - Every MFA change revokes the user's other sessions and writes an audit event.
+- **Recovery codes (R8):** 10 codes of at least 50 random bits, shown once. Each is stored as SHA-256 with a short lookup prefix, not Argon2, so a guess costs one hash. `POST /admin/me/mfa/recovery-codes` replaces the whole set.
+- **Lost phone (R13):** an OWNER can reset another user's MFA. This writes `MFA_RESET`, and the user must enroll again through an invite link.
+- **Audit:**
+  - events: `MFA_ENABLED`, `MFA_VERIFIED`, `MFA_FAILED`, `MFA_RECOVERY_USED`, `MFA_RESET`, `MFA_DISABLED`;
+  - the code itself is never in a payload (R14), and the redaction list gains `code`.
+- **Tests:**
+  - `TotpTest.rfc6238VectorsMatch`, `.rfc4226HotpVectorsMatch`, `.oneStepBackAcceptedTwoStepsRejected`
+  - `MfaCryptoTest.tamperedCiphertextIsRejected`, `.ciphertextMovedToAnotherUserIsRejected`
+  - `MfaIT.pendingSessionReachesOnlyTheMfaRoutes`, `.pendingSessionExpiresIn5Min`, `.verifyRotatesCookieAndCsrf`, `.passwordSuccessDoesNotResetMfaFailures`, `.sameCodeInParallelSucceedsOnce`, `.recoveryCodeWorksOnce`, `.reEnrollNeedsACurrentCode`, `.enablingMfaRevokesOtherSessions`, `.userWithoutMfaIsSentToSetup`, `.customRoleWithStaffManageNeedsMfa`, `.codeNeverInAuditPayload`
+
+B1c — first owner, with no public sign-up (R4, R11)
+- `V8` requires `app_user.password_hash`, so the owner is not created up front. Instead, `owner_invite(token_hash, merchant_id, email, expires_at, used_at)` holds a pending owner.
+- A one-off CLI runner (`--squaretoast.bootstrap.owner`, run once and exits, without starting the web server) takes a merchant id and an email. It refuses if the email already exists or the merchant already has an owner. It prints the one-time link **once** to stdout, never to logs, and audits `OWNER_INVITED`.
+- The link carries the token in the URL fragment (`/admin/setup#t=…`). The page POSTs it, so it never reaches Referer headers or proxy logs.
+- On that one page the owner sets a password **and** enrolls MFA. `app_user`, the OWNER grant and `mfa_enabled_at` are written in one transaction, so there is never a moment with a password and no MFA.
+- The link works once and expires after 24 h.
+- The same invite pattern is used later for staff invites (B9).
+- Tests: `BootstrapIT.inviteWorksOnceAndExpires`, `.refusesExistingEmail`, `.refusesWhenMerchantHasAnOwner`, `.ownerGetsPasswordAndMfaTogether`, `.linkNeverInLogs`.
 
 Open questions for the owner:
-1. Make MFA required for every back-office user, or only the roles above?
+1. Require MFA for every back-office user? (recommended)
 2. Add passkeys (WebAuthn) later? Codes first either way.

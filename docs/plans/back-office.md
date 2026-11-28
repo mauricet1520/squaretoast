@@ -319,7 +319,7 @@ Open questions for the owner:
 
 ---
 
-## 11. B5 group catalog items + price overrides (DRAFT, not approved)
+## 11. B5 group catalog items + price overrides (approved 2026-11-28 with the drafted defaults: GMs lack PRICE_EDIT, price levels included, location-owned items allowed)
 
 Why: today every location copies its own `menu_item` rows, so a 10-location group edits a burger 10 times (gap G2/G3). B5 adds one item at the business level, with a base price and per-location overrides. Publishing into `menu_item` (what the POS, KDS and QR read) is B7, so B5 changes nothing the POS sees.
 

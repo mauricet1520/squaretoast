@@ -132,7 +132,8 @@ final class AdminFixture {
 
     UUID group(UUID merchant, UUID... locations) {
         UUID id = UUID.randomUUID();
-        db.sql("insert into location_group(id, merchant_id, name) values (?, ?, 'Coast')").params(id, merchant).update();
+        // Live names are unique per merchant (V14), so each seeded group gets its own.
+        db.sql("insert into location_group(id, merchant_id, name) values (?, ?, ?)").params(id, merchant, "Group " + id).update();
         for (UUID l : locations) {
             db.sql("insert into location_group_member(group_id, location_id) values (?, ?)").params(id, l).update();
         }
@@ -199,8 +200,19 @@ final class AdminFixture {
                 s == null || method.equals("GET") ? null : s.csrf(), null);
     }
 
+    /** A browser call with an {@code If-Match} header (null sends none). */
+    HttpResponse<String> callIfMatch(String method, String path, @Nullable String body, Session s, @Nullable String ifMatch) {
+        return send(method, path, body, s.token(), method.equals("GET") ? null : s.csrf(), null,
+                ifMatch == null ? java.util.Map.of() : java.util.Map.of("If-Match", ifMatch));
+    }
+
     HttpResponse<String> send(String method, String path, @Nullable String body, @Nullable String cookie,
                               @Nullable String csrf, @Nullable String bearer) {
+        return send(method, path, body, cookie, csrf, bearer, java.util.Map.of());
+    }
+
+    HttpResponse<String> send(String method, String path, @Nullable String body, @Nullable String cookie,
+                              @Nullable String csrf, @Nullable String bearer, java.util.Map<String, String> headers) {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + path)).timeout(java.time.Duration.ofSeconds(15))
                 .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
         if (body != null) {
@@ -215,6 +227,7 @@ final class AdminFixture {
         if (bearer != null) {
             b.header("Authorization", "Bearer " + bearer);
         }
+        headers.forEach(b::header);
         try {
             return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
         } catch (java.io.IOException e) {

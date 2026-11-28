@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyEvent, emptyBoard, fromSnapshot, ticketsFor, type Ticket } from './board';
+import { applyEvent, emptyBoard, fromSnapshot, stationChips, stationWork, ticketsFor, type TaskState, type Ticket } from './board';
 
 const ticket = (courseId: string, state: Ticket['state'], stations: (string | null)[] = ['Grill']): Ticket => ({
   courseId,
@@ -50,5 +50,40 @@ describe('KDS board', () => {
     expect(grill[0]?.lines.map((l) => l.station)).toEqual(['Grill']);
     expect(ticketsFor(b, null)).toHaveLength(3);
     expect(b.lastSeq).toBe(9);
+  });
+});
+
+describe('stations and expo (K3)', () => {
+  const burger = (grill: TaskState, pass: TaskState): Ticket => ({
+    courseId: 'c1', orderId: 'o1', table: 'T4', courseNo: 1, state: 'FIRED', firedAt: null,
+    stationsDone: [grill, pass].filter((s) => s === 'DONE').length, stationsTotal: 2,
+    lines: [
+      { lineId: 'l1', name: 'Burger', qty: 1, station: 'Grill', modifiers: [],
+        tasks: [{ stationId: 's-grill', station: 'Grill', state: grill }, { stationId: 's-pass', station: 'Pass', state: pass }] },
+      { lineId: 'l2', name: 'Fries', qty: 1, station: null, modifiers: [], tasks: [] },
+    ],
+  });
+
+  it('shows a line on every station it has work at, not only its first station', () => {
+    const b = fromSnapshot([burger('COOKING', 'COOKING')], 1);
+    expect(ticketsFor(b, 'Pass')[0]?.lines.map((l) => l.name)).toEqual(['Burger']);
+    expect(ticketsFor(b, 'Grill')[0]?.lines.map((l) => l.name)).toEqual(['Burger']);
+    expect(ticketsFor(b, null)[0]?.lines).toHaveLength(2); // expo sees every line
+  });
+
+  it("knows the screen's station: its id, and whether to offer Bump or Recall", () => {
+    expect(stationWork(burger('COOKING', 'DONE'), 'Grill')).toEqual({ stationId: 's-grill', action: 'BUMP' });
+    expect(stationWork(burger('COOKING', 'DONE'), 'Pass')).toEqual({ stationId: 's-pass', action: 'RECALL' });
+    expect(stationWork(burger('WAITING', 'WAITING'), 'Grill')).toBeNull(); // held: nothing to do yet
+    expect(stationWork(burger('COOKING', 'COOKING'), 'Fry')).toBeNull();
+    expect(stationWork(burger('COOKING', 'COOKING'), null)).toBeNull(); // expo uses the course buttons
+  });
+
+  it('gives expo one chip per station with work on the ticket, done or not', () => {
+    expect(stationChips(burger('DONE', 'COOKING'))).toEqual([
+      { station: 'Grill', done: true },
+      { station: 'Pass', done: false },
+    ]);
+    expect(stationChips({ ...burger('DONE', 'DONE'), lines: [] })).toEqual([]);
   });
 });

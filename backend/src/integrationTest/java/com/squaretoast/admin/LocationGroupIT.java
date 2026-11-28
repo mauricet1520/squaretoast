@@ -154,6 +154,37 @@ class LocationGroupIT {
     }
 
     @Test
+    void anArchivedGroupsAdminKeepsNoPowerAtTheGroupItself() {
+        UUID coast = created("Coast", east);
+        User admin = a.user(merchant);
+        a.grant(admin, "GROUP_ADMIN", "GROUP", coast);
+        User hire = a.user(merchant);
+        UUID hireGrant = a.grant(hire, "STAFF", "GROUP", coast);
+        Session s = a.session(admin);
+        assertThat(a.call("GET", "/admin/location-groups/" + coast, null, s).statusCode()).isEqualTo(200);
+
+        a.call("POST", "/admin/location-groups/" + coast + "/archive", null, ownerSession);
+
+        assertThat(a.call("GET", "/admin/location-groups/" + coast, null, s).statusCode()).isEqualTo(403);
+        assertThat(a.call("GET", "/admin/location-groups?archived=true", null, s).body()).doesNotContain(coast.toString());
+        assertThat(a.call("GET", "/admin/users", null, s).statusCode()).isEqualTo(403);
+        assertThat(a.call("DELETE", "/admin/role-grants/" + hireGrant, null, s).statusCode()).isEqualTo(403);
+        assertThat(a.call("DELETE", "/admin/role-grants/" + hireGrant, null, ownerSession).statusCode())
+                .as("the owner can still clean up").isEqualTo(204);
+    }
+
+    @Test
+    void foreignLocationIs404EvenForANonOwner() {
+        UUID foreignLoc = a.location(a.merchant());
+        User gm = a.user(merchant);
+        a.grant(gm, "GM", "LOCATION", east);
+
+        HttpResponse<String> r = create(a.session(gm), "Mixed", foreignLoc);
+        assertThat(r.statusCode()).isEqualTo(404);
+        assertThat(r.body()).isEmpty();
+    }
+
+    @Test
     void groupAdminCannotAddALocationToTheirOwnGroup() {
         UUID coast = created("Coast", east);
         User admin = a.user(merchant);

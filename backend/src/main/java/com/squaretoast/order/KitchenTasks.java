@@ -23,6 +23,7 @@ class KitchenTasks {
     /**
      * At order commit: a WAITING task for each line at each station its item goes to (the routing table, plus the
      * older single {@code menu_item.kds_station_id}). A line with no station gets none and shows on expo only.
+     * Only stations at the order's own location get work, whatever a routing row says.
      */
     void create(UUID orderId) {
         db.sql("""
@@ -35,8 +36,10 @@ class KitchenTasks {
                     select l.id, s.station_id
                     from order_line l join menu_item_station s on s.menu_item_id = l.menu_item_id
                     where l.order_id = ?) r
+                join kds_station ks on ks.id = r.station_id
+                join orders o on o.id = ? and o.location_id = ks.location_id
                 on conflict (order_line_id, station_id) do nothing""")
-                .params(orderId, orderId).update();
+                .params(orderId, orderId, orderId).update();
     }
 
     /** Moves the course's tasks now in one of {@code from} (at one station, or all) to {@code to}; returns how many. */

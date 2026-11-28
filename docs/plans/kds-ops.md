@@ -372,3 +372,8 @@ held or served course is refused (409 `NOTHING_TO_MOVE`).
   priority are each refused and leave no order.
 - Web `board.test.ts`: station filtering never drops `Ticket.allergens`; `sortForBoard` puts RUSH/VIP first within a
   band and keeps late first.
+
+**Audit notes (2026-11-28).** Open: `KdsTickets.withLines` now runs 7 queries per ticket (about 1,400 for a 200-ticket
+board) against the §8 target; batch by `course_id = any(?)` in its own slice with a query-count test, before K5.
+The allergens-kept web test is a regression pin (it passed before the change). Highlights now carry a marker per
+colour, not colour alone.

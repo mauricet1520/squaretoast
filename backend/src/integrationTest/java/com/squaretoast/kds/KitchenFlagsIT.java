@@ -151,6 +151,10 @@ class KitchenFlagsIT {
             List<String> r = DeviceFixture.results(d.sync(pos.token(), List.of(mutation))).values().iterator().next();
             assertThat(r).containsExactly("CONFLICT", bad.reason());
             assertThat(d.count("select count(*) from orders where id = ?", order)).isZero();
+            assertThat(d.count("select count(*) from order_line where order_id = ?", order)).isZero();
+            assertThat(d.count("""
+                    select count(*) from order_line_allergen x where not exists
+                    (select 1 from order_line l where l.id = x.order_line_id)""")).isZero();
         }
         assertThat(place(UUID.randomUUID(), UUID.randomUUID(), p -> line(p, 0).put("note", "x".repeat(140))))
                 .isEqualTo("APPLIED"); // 140 is the limit, not 139

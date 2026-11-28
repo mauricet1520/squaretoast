@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, call, store } from '../shared/api';
 import { type CourseAction, type CourseState } from '../shared/course';
 import { Bell } from './bell';
-import { applyEvent, emptyBoard, fromSnapshot, sortForBoard, stationChips, stationWork, ticketsFor, type Allergen, type Board, type Ticket, type TicketLine } from './board';
+import { applyEvent, emptyBoard, fromSnapshot, sortForBoard, stationChips, stationWork, ticketsFor, type Allergen, type Board, type Highlight, type Ticket, type TicketLine } from './board';
 import { firstFire, fromHubEvent, type HubEvent } from './hub';
 import { takePairingToken } from './pairing';
 import { ReconnectingStream } from './stream';
@@ -18,6 +18,9 @@ function AllergenRow({ allergens, label }: { allergens: Allergen[] | undefined; 
   );
 }
 
+/** Each highlight has its own marker, so red and blue differ by more than colour. */
+const MARK: Record<Highlight, string> = { NONE: '', BOLD: '» ', RED: '‼ ', BLUE: '◆ ' };
+
 /** Modifiers with their kitchen highlight; older payloads have names only. */
 function Mods({ line }: { line: TicketLine }) {
   const opts = line.options ?? line.modifiers.map((name) => ({ name, highlight: 'NONE' as const }));
@@ -26,7 +29,7 @@ function Mods({ line }: { line: TicketLine }) {
     <div class="mods">
       {opts.map((o, i) => (
         <span key={i} class={o.highlight === 'NONE' ? undefined : `hl hl-${o.highlight.toLowerCase()}`}>
-          {i > 0 ? ', ' : ''}{o.highlight === 'NONE' ? '' : '» '}{o.name}
+          {i > 0 ? ', ' : ''}{MARK[o.highlight]}{o.name}
         </span>
       ))}
     </div>

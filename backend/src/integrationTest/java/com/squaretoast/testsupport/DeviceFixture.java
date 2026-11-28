@@ -252,6 +252,19 @@ public final class DeviceFixture {
         db.sql("update menu_item set kds_station_id = ? where id = ?").params(station, menuItem).update();
     }
 
+    /** K3: one more station an item goes to (an item can go to several). */
+    public void route(UUID menuItem, UUID station) {
+        db.sql("insert into menu_item_station(menu_item_id, station_id) values (?, ?)").params(menuItem, station).update();
+    }
+
+    public HttpResponse<String> stationBump(@Nullable String token, UUID course, UUID station) {
+        return send("POST", "/courses/" + course + "/stations/" + station + "/bump", "{}", token);
+    }
+
+    public HttpResponse<String> stationRecall(@Nullable String token, UUID course, UUID station) {
+        return send("POST", "/courses/" + course + "/stations/" + station + "/recall", "{}", token);
+    }
+
     public UUID courseOf(UUID order, int courseNo) {
         return db.sql("select id from course where order_id = ? and course_no = ?").params(order, courseNo)
                 .query(UUID.class).single();

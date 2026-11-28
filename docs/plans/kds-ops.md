@@ -415,7 +415,14 @@ all-day shows "fired / held" per row. RED: a `KdsIT` case for the held list, and
    course after its existing events, so the guest-accept `order` event still comes first.
 3. Web: `Board.held` is a second map; `applyEvent` puts a HOLD ticket there and takes it off the tickets, and the
    reverse on fire; anything else leaves both. `AllDayRow.held` counts held lines with the same station rule. Sort:
-   fired count, then held count, then name. The panel shows "2 Burger · 3 held".
+   fired count, then held count, then name. The panel shows "2 Burger, 3 held" (a held-only row: "Burger, 3 held").
+
+**K5b audit notes (2026-11-28).** Fixed: a closed check's leftover hold counted as coming work (held is now open,
+accepted orders only); the location test had no order at the other location (now both sides have one; a regression pin, it passed
+before); commit built
+each course's ticket separately (now one batch for the order); a held-only row read "0 Burger" and the "·"
+separator was read aloud (now plain text). Checked: commit-time events go out after the existing `order` and
+availability events and only after the transaction commits, so existing stream tests keep their first event.
 4. Known gap (not new): a voided order sends no `course` event, so its courses stay on open screens until the next
    board fetch.
 

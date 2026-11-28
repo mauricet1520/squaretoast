@@ -81,12 +81,13 @@ public class KdsTickets {
     }
 
     /**
-     * K5b: held courses at {@code location}, for the all-day count of what is coming. Only orders staff have
-     * accepted (a guest order waiting for staff is not kitchen work yet), oldest order first, then course number.
+     * K5b: held courses at {@code location}, for the all-day count of what is coming. Only open, accepted orders: a
+     * guest order waiting for staff is not kitchen work yet, and a closed check's leftover hold is not coming.
+     * Oldest order first, then course number.
      */
     public List<Ticket> held(UUID location) {
         List<Head> heads = db.sql(HEAD + """
-                where o.location_id = ? and o.status in ('COMMITTED', 'CLOSED') and c.state = 'HOLD'
+                where o.location_id = ? and o.status = 'COMMITTED' and c.state = 'HOLD'
                 order by o.committed_at nulls last, o.id, c.course_no, c.id
                 limit ?""")
                 .params(location, MAX_BOARD)
@@ -95,9 +96,12 @@ public class KdsTickets {
         return withLines(heads);
     }
 
-    /** K5b: the courses of one order, so a new order's held courses reach kitchen screens. */
-    public List<UUID> courses(UUID orderId) {
-        return db.sql("select id from course where order_id = ? order by course_no, id").params(orderId).query(UUID.class).list();
+    /** K5b: every course of one order as tickets, in 5 queries, so a new order's courses reach kitchen screens. */
+    public List<Ticket> forOrder(UUID orderId) {
+        return withLines(db.sql(HEAD + "where c.order_id = ? order by c.course_no, c.id")
+                .params(orderId)
+                .query((rs, n) -> head(rs))
+                .list());
     }
 
     private static Head head(java.sql.ResultSet rs) throws java.sql.SQLException {

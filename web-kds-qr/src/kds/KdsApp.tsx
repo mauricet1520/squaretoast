@@ -306,8 +306,8 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
               <ul>
                 {rows.map((r) => (
                   <li key={r.key}>
-                    <span class="qty">{r.qty}</span> {r.name}
-                    {r.held > 0 && <span class="held"> · {r.held} held</span>}
+                    {r.qty > 0 && <><span class="qty">{r.qty}</span>{' '}</>}{r.name}
+                    {r.held > 0 && <span class="held">, {r.held} held</span>}
                     {r.modifiers.length > 0 && <div class="mods">{r.modifiers.join(', ')}</div>}
                   </li>
                 ))}

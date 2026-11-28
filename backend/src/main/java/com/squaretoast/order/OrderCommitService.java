@@ -95,8 +95,8 @@ public class OrderCommitService {
             realtime.publish(location, Topics.ORDER, () -> new Accepted(orderId, "ACCEPTED"));
         }
         // K5b: kitchen screens hear of the new order's held courses now, not at their next board fetch.
-        for (UUID course : tickets.courses(orderId)) {
-            realtime.publish(location, Topics.COURSE, () -> tickets.ticket(course).orElseThrow());
+        for (KdsTickets.Ticket t : tickets.forOrder(orderId)) {
+            realtime.publish(location, Topics.COURSE, () -> t);
         }
     }
 

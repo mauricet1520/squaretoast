@@ -232,6 +232,8 @@ Build choices made while writing the tests (they refine the draft below):
 - Re-enroll: `POST /admin/me/mfa/enroll` (current code) then `/enroll/confirm` (code from the new secret). Codes on these routes count toward the login lock.
 - Redaction gains the words `totp`, `recovery` and the bare key `code` (`currencyCode` stays readable).
 - Without `squaretoast.mfa.key` the MFA routes return 503; `squaretoast.mfa.require-key=true` (prod) refuses to start.
+- After review: wrong codes also have their own cap of 10 per account per 15 min across all addresses, which a good login does not clear (`admin_login_attempt.factor`). Responses that carry a secret, codes or a link send `Cache-Control: no-store`. A new OWNER link expires older ones, and finishing one locks the merchant row.
+- Still open (before deploy): the per-email `pg_try_advisory_xact_lock` lets someone hammering a victim's email make the victim's own login answer 429 for a moment; trusted-proxy client IPs (also open from B1).
 
 Why: §6 wants MFA before an owner goes live. This draft was reviewed against RFC 6238, RFC 4226 and the OWASP MFA guidance. Its fixes are marked (R#).
 

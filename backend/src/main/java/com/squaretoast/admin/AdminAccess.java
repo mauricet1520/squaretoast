@@ -88,6 +88,14 @@ class AdminAccess {
         }
     }
 
+    /** Holds OWNER over the whole business (not just the same permissions, as a group admin does). */
+    boolean isOwner(AdminPrincipal p) {
+        return exists("""
+                select count(*) from role_grant g join role r on r.id = g.role_id
+                where g.user_id = ? and r.system_key = 'OWNER' and g.scope_kind = 'MERCHANT' and g.scope_id = ?""",
+                p.userId(), p.merchantId());
+    }
+
     private boolean exists(String sql, Object... params) {
         return db.sql(sql).params(params).query(Long.class).single() > 0;
     }

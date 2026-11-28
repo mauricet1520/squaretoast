@@ -42,5 +42,11 @@ final class AdminDenied extends RuntimeException {
         ResponseEntity<Void> handle(AdminDenied e) {
             return ResponseEntity.status(e.status).build();
         }
+
+        /** No MFA key configured (or a secret sealed under another key): MFA cannot work, say so plainly. */
+        @ExceptionHandler(MfaCrypto.Unavailable.class)
+        ResponseEntity<Void> unavailable(MfaCrypto.Unavailable e) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        }
     }
 }

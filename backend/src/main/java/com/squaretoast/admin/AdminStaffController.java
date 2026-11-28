@@ -155,10 +155,7 @@ class AdminStaffController {
             throw AdminDenied.forbidden();
         }
         // Owners are made and removed only by an owner: a group admin holds the same permissions but not the business.
-        if ("OWNER".equals(role.systemKey()) && db.sql("""
-                select count(*) from role_grant g join role r on r.id = g.role_id
-                where g.user_id = ? and r.system_key = 'OWNER' and g.scope_kind = 'MERCHANT' and g.scope_id = ?""")
-                .params(admin.userId(), admin.merchantId()).query(Long.class).single() == 0) {
+        if ("OWNER".equals(role.systemKey()) && !access.isOwner(admin)) {
             throw AdminDenied.forbidden();
         }
     }

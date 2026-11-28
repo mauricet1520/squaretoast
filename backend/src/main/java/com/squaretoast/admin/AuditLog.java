@@ -46,7 +46,7 @@ public class AuditLog {
     private static final String REQUEST_ID = "squaretoast.requestId";
     /** Key words that mark a secret; matched as whole words of a camelCase or snake_case key. */
     private static final Set<String> SECRET_WORDS = Set.of("password", "passwd", "passcode", "pin", "pan", "card", "cvv", "cvc",
-            "token", "secret", "otp", "mfa");
+            "token", "secret", "otp", "totp", "mfa", "recovery");
     private static final String REDACTED = "[redacted]";
 
     private final JdbcClient db;
@@ -111,6 +111,9 @@ public class AuditLog {
     }
 
     static boolean isSecret(String key) {
+        if (key.equalsIgnoreCase("code") || key.equalsIgnoreCase("codes")) { // a one-time code; "currencyCode" is not
+            return true;
+        }
         for (String word : words(key)) {
             if (SECRET_WORDS.contains(word)) {
                 return true;

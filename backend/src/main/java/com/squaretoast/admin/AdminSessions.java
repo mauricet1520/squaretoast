@@ -1,6 +1,5 @@
 package com.squaretoast.admin;
 
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -9,37 +8,37 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Slice B1: password login, rate limits and session lifecycle. Every failure looks the same to the caller. */
+/**
+ * Slice B1: password login, rate limits and session lifecycle. Every failure looks the same to the caller. Since
+ * B1b a right password gives only a pending session; the code step ({@link MfaService}) makes it a full one.
+ */
 @Service
 class AdminSessions {
 
-    /** Per account and address. */
-    static final int MAX_EMAIL_FAILURES = 5;
-    /** Per account, all addresses together. */
-    static final int MAX_EMAIL_FAILURES_ALL = 100;
-    static final int MAX_IP_FAILURES = 50;
-
-    private record Counts(long here, long everywhere) {}
-    static final int WINDOW_SECONDS = 15 * 60;
     private static final int MAX_EMAIL = 254;
     private static final int MAX_PASSWORD = 1024; // Argon2 on megabyte inputs is a cheap way to burn our CPU
 
     sealed interface Result {}
 
-    record Ok(UUID userId, UUID merchantId, String token, String csrf) implements Result {}
+    record Ok(UUID userId, UUID merchantId, String token, String csrf, boolean mfaEnrolled) implements Result {}
 
     record Invalid() implements Result {}
 
     record Limited(int retryAfterSeconds) implements Result {}
 
-    private record UserRow(UUID id, UUID merchantId, String hash, boolean disabled) {}
+    private record UserRow(UUID id, UUID merchantId, String hash, boolean disabled, boolean mfaEnrolled) {}
+
+    /** A new session's secrets: only their hashes are stored. */
+    record Issued(String token, String csrf) {}
 
     private final JdbcClient db;
     private final AuditLog audit;
+    private final LoginGuard guard;
 
-    AdminSessions(JdbcClient db, AuditLog audit) {
+    AdminSessions(JdbcClient db, AuditLog audit, LoginGuard guard) {
         this.db = db;
         this.audit = audit;
+        this.guard = guard;
     }
 
     @Transactional
@@ -47,32 +46,22 @@ class AdminSessions {
         if (email == null || password == null || email.length() > MAX_EMAIL || password.length() > MAX_PASSWORD) {
             return new Invalid();
         }
-        String key = email.trim().toLowerCase(Locale.ROOT);
-        // One login per email at a time, so parallel guesses cannot slip past the failure count. A second one is
-        // turned away at once rather than holding a pooled connection while it waits.
-        if (!db.sql("select pg_try_advisory_xact_lock(hashtext(?))").params(key).query(Boolean.class).single()) {
+        String key = LoginGuard.key(email);
+        if (!guard.tryLock(key)) {
             return new Limited(1);
         }
-        // Failures since the account's last good login: from this address (a guesser locks out only itself), and
-        // from everywhere (an overall cap against guessing spread over many addresses).
-        Counts c = db.sql("""
-                select count(*) filter (where ip = ?) as here, count(*) as everywhere from admin_login_attempt
-                where email_lower = ? and not ok and at > greatest(now() - make_interval(secs => ?),
-                      coalesce((select max(at) from admin_login_attempt where email_lower = ? and ok), '-infinity'))""")
-                .params(ip, key, WINDOW_SECONDS, key)
-                .query((rs, n) -> new Counts(rs.getLong("here"), rs.getLong("everywhere"))).single();
-        long ipFailures = db.sql("""
-                select count(*) from admin_login_attempt where ip = ? and not ok and at > now() - make_interval(secs => ?)""")
-                .params(ip, WINDOW_SECONDS).query(Long.class).single();
-        if (c.here() >= MAX_EMAIL_FAILURES || c.everywhere() >= MAX_EMAIL_FAILURES_ALL || ipFailures >= MAX_IP_FAILURES) {
-            return new Limited(WINDOW_SECONDS);
+        int wait = guard.retryAfter(key, ip);
+        if (wait > 0) {
+            return new Limited(wait);
         }
 
         Optional<UserRow> user = db.sql("""
-                select id, merchant_id, password_hash, disabled_at is not null as disabled from app_user where lower(email) = ?""")
+                select id, merchant_id, password_hash, disabled_at is not null as disabled,
+                       mfa_enabled_at is not null as mfa_enrolled
+                from app_user where lower(email) = ?""")
                 .params(key)
                 .query((rs, n) -> new UserRow(rs.getObject("id", UUID.class), rs.getObject("merchant_id", UUID.class),
-                        rs.getString("password_hash"), rs.getBoolean("disabled")))
+                        rs.getString("password_hash"), rs.getBoolean("disabled"), rs.getBoolean("mfa_enrolled")))
                 .optional();
         boolean ok;
         if (user.isEmpty()) {
@@ -81,18 +70,26 @@ class AdminSessions {
         } else {
             ok = Passwords.matches(password, user.get().hash()) && !user.get().disabled();
         }
-        db.sql("insert into admin_login_attempt(email_lower, ip, ok) values (?, ?, ?)").params(key, ip, ok).update();
-        // An unknown email has no merchant to file the event under; admin_login_attempt still has it.
-        user.ifPresent(u -> audit.record(new AuditLog.Entry(u.merchantId(), null, AuditLog.Actor.user(u.id()), null,
-                ok ? "ADMIN_LOGIN" : "ADMIN_LOGIN_FAILED", "app_user", u.id(), null, Map.of("ip", ip))));
         if (!ok) {
+            guard.failed(key, ip);
+            // An unknown email has no merchant to file the event under; admin_login_attempt still has it.
+            user.ifPresent(u -> audit.record(new AuditLog.Entry(u.merchantId(), null, AuditLog.Actor.user(u.id()), null,
+                    "ADMIN_LOGIN_FAILED", "app_user", u.id(), null, Map.of("ip", ip))));
             return new Invalid();
         }
+        // The password alone is not a good login: nothing is written to admin_login_attempt until the code passes,
+        // so knowing the password never clears earlier code failures.
+        UserRow u = user.get();
+        Issued s = issue(u.id(), true);
+        return new Ok(u.id(), u.merchantId(), s.token(), s.csrf(), u.mfaEnrolled());
+    }
+
+    Issued issue(UUID userId, boolean pending) {
         String token = Secrets.newToken();
         String csrf = Secrets.newToken();
-        db.sql("insert into admin_session(token_hash, user_id, csrf_hash) values (?, ?, ?)")
-                .params(Secrets.sha256(token), user.get().id(), Secrets.sha256(csrf)).update();
-        return new Ok(user.get().id(), user.get().merchantId(), token, csrf);
+        db.sql("insert into admin_session(token_hash, user_id, csrf_hash, pending) values (?, ?, ?, ?)")
+                .params(Secrets.sha256(token), userId, Secrets.sha256(csrf), pending).update();
+        return new Issued(token, csrf);
     }
 
     @Transactional
@@ -103,12 +100,13 @@ class AdminSessions {
                 p.userId(), null, null));
     }
 
-    record Me(UUID userId, UUID merchantId, String email, String displayName) {}
+    record Me(UUID userId, UUID merchantId, String email, String displayName, boolean pending, boolean mfaEnrolled) {}
 
     Me me(AdminPrincipal p) {
-        return db.sql("select email, display_name from app_user where id = ?")
+        return db.sql("select email, display_name, mfa_enabled_at is not null as mfa_enrolled from app_user where id = ?")
                 .params(p.userId())
-                .query((rs, n) -> new Me(p.userId(), p.merchantId(), rs.getString("email"), rs.getString("display_name")))
+                .query((rs, n) -> new Me(p.userId(), p.merchantId(), rs.getString("email"), rs.getString("display_name"),
+                        p.pending(), rs.getBoolean("mfa_enrolled")))
                 .single();
     }
 }

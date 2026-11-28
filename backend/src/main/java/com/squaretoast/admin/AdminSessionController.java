@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Slice B1: {@code /admin/session} logs in, says who you are, and logs out. */
+/** Slice B1: {@code /admin/session} logs in (password step; B1b adds the code step), says who you are, and logs out. */
 @RestController
 class AdminSessionController {
 
@@ -24,7 +24,7 @@ class AdminSessionController {
 
     record LoginRequest(@Nullable String email, @Nullable String password) {}
 
-    record LoginResponse(UUID userId, UUID merchantId, String csrfToken) {}
+    record LoginResponse(UUID userId, UUID merchantId, String csrfToken, boolean mfaRequired, boolean mfaEnrolled) {}
 
     private final AdminSessions sessions;
 
@@ -37,8 +37,8 @@ class AdminSessionController {
         AdminSessions.Result r = sessions.login(body.email(), body.password(), request.getRemoteAddr());
         return switch (r) {
             case AdminSessions.Ok ok -> ResponseEntity.ok()
-                    .header(HttpHeaders.SET_COOKIE, cookie(ok.token(), Duration.ofHours(12)).toString())
-                    .body(new LoginResponse(ok.userId(), ok.merchantId(), ok.csrf()));
+                    .header(HttpHeaders.SET_COOKIE, cookie(ok.token(), Duration.ofMinutes(5)).toString())
+                    .body(new LoginResponse(ok.userId(), ok.merchantId(), ok.csrf(), true, ok.mfaEnrolled()));
             case AdminSessions.Limited l -> ResponseEntity.status(429)
                     .header(HttpHeaders.RETRY_AFTER, Integer.toString(l.retryAfterSeconds())).body(INVALID);
             case AdminSessions.Invalid i -> ResponseEntity.status(401).body(INVALID);
@@ -56,7 +56,7 @@ class AdminSessionController {
         return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO).toString()).build();
     }
 
-    private static ResponseCookie cookie(String value, Duration maxAge) {
+    static ResponseCookie cookie(String value, Duration maxAge) {
         return ResponseCookie.from(AdminAuthFilter.COOKIE, value)
                 .httpOnly(true).secure(true).sameSite("Strict").path("/api").maxAge(maxAge).build();
     }

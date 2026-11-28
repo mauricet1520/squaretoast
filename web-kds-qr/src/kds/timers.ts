@@ -44,6 +44,22 @@ export function formatAge(seconds: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
 }
 
+/** Names the timers a screen is using: which station, whether the location's settings have arrived, and the times. */
+export function timersKey(settings: KdsSettings | null, station: string | null): string {
+  const t = policyFor(settings, station);
+  return `${station ?? '*'}|${settings === null ? 'default' : 'loaded'}|${t.warnAfterSeconds}|${t.lateAfterSeconds}`;
+}
+
+export type BandSnapshot = { key: string; bands: ReadonlyMap<string, AgeBand> };
+
+/**
+ * Ring the late bell only when time passing made a ticket late. When the timers themselves change (settings
+ * arrive, another station is picked) bands jump with no time passing, and the bell would cry wolf.
+ */
+export function lateBell(before: BandSnapshot, after: BandSnapshot): boolean {
+  return before.key === after.key && newlyLate(before.bands, after.bands).length > 0;
+}
+
 /** Tickets that were on the board before and have just crossed into late. */
 export function newlyLate(before: ReadonlyMap<string, AgeBand>, after: ReadonlyMap<string, AgeBand>): string[] {
   const out: string[] = [];

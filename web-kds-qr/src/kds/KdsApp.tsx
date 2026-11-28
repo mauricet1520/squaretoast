@@ -5,7 +5,7 @@ import { Bell } from './bell';
 import { applyEvent, emptyBoard, fromSnapshot, ticketsFor, type Board, type Ticket } from './board';
 import { takePairingToken } from './pairing';
 import { ReconnectingStream } from './stream';
-import { ageBand, ageSeconds, formatAge, newlyLate, policyFor, skewMs, type AgeBand, type KdsSettings } from './timers';
+import { ageBand, ageSeconds, formatAge, lateBell, policyFor, skewMs, timersKey, type BandSnapshot, type KdsSettings } from './timers';
 
 type Snapshot = { lastSeq: number; serverTime: string; tickets: Ticket[] };
 
@@ -96,7 +96,7 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
   const [settings, setSettings] = useState<KdsSettings | null>(null);
   const [skew, setSkew] = useState(0);
   const [now, setNow] = useState(() => Date.now());
-  const bandsRef = useRef<Map<string, AgeBand>>(new Map());
+  const lastBandsRef = useRef<BandSnapshot>({ key: '', bands: new Map() });
   const boardRef = useRef(board);
   boardRef.current = board;
 
@@ -211,14 +211,11 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
   const timers = policyFor(settings, station);
   const bands = new Map(tickets.map((t) => [t.courseId, t.state === 'FIRED' ? ageBand(ageSeconds(t.firedAt, now, skew), timers) : 'ok'] as const));
 
-  // A ticket that turns late rings once, so the line hears it without looking up. When the timers themselves
-  // change (settings arrive, another station is picked) bands jump without any time passing: no bell then.
-  const timersKey = `${station ?? ''}|${settings === null ? 'default' : 'loaded'}|${timers.warnAfterSeconds}|${timers.lateAfterSeconds}`;
-  const timersKeyRef = useRef(timersKey);
+  // A ticket that turns late rings once, so the line hears it without looking up (rules in timers.ts lateBell).
+  const snapshot: BandSnapshot = { key: timersKey(settings, station), bands };
   useEffect(() => {
-    if (timersKeyRef.current === timersKey && newlyLate(bandsRef.current, bands).length > 0) bell.ring();
-    timersKeyRef.current = timersKey;
-    bandsRef.current = bands;
+    if (lateBell(lastBandsRef.current, snapshot)) bell.ring();
+    lastBandsRef.current = snapshot;
   });
 
   return (

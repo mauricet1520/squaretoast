@@ -2,11 +2,36 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, call, store } from '../shared/api';
 import { type CourseAction, type CourseState } from '../shared/course';
 import { Bell } from './bell';
-import { applyEvent, emptyBoard, fromSnapshot, stationChips, stationWork, ticketsFor, type Board, type Ticket } from './board';
+import { applyEvent, emptyBoard, fromSnapshot, sortForBoard, stationChips, stationWork, ticketsFor, type Allergen, type Board, type Ticket, type TicketLine } from './board';
 import { firstFire, fromHubEvent, type HubEvent } from './hub';
 import { takePairingToken } from './pairing';
 import { ReconnectingStream } from './stream';
-import { ageBand, ageSeconds, formatAge, lateBell, policyFor, skewMs, timersKey, type BandSnapshot, type KdsSettings } from './timers';
+import { ageBand, ageSeconds, formatAge, lateBell, policyFor, skewMs, timersKey, type AgeBand, type BandSnapshot, type KdsSettings } from './timers';
+
+/** K4: allergens are a red row with an icon and the words, never colour alone. */
+function AllergenRow({ allergens, label }: { allergens: Allergen[] | undefined; label: string }) {
+  if (allergens === undefined || allergens.length === 0) return null;
+  return (
+    <div class="allergens" role="note" aria-label={label}>
+      <span aria-hidden="true">⚠</span> ALLERGY: {allergens.map((a) => a.label).join(', ')}
+    </div>
+  );
+}
+
+/** Modifiers with their kitchen highlight; older payloads have names only. */
+function Mods({ line }: { line: TicketLine }) {
+  const opts = line.options ?? line.modifiers.map((name) => ({ name, highlight: 'NONE' as const }));
+  if (opts.length === 0) return null;
+  return (
+    <div class="mods">
+      {opts.map((o, i) => (
+        <span key={i} class={o.highlight === 'NONE' ? undefined : `hl hl-${o.highlight.toLowerCase()}`}>
+          {i > 0 ? ', ' : ''}{o.highlight === 'NONE' ? '' : '» '}{o.name}
+        </span>
+      ))}
+    </div>
+  );
+}
 
 type Snapshot = { lastSeq: number; serverTime: string; tickets: Ticket[] };
 
@@ -223,9 +248,10 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
 
   const stations = [...new Set([...board.tickets.values()].flatMap((t) =>
     t.lines.flatMap((l) => [l.station, ...(l.tasks ?? []).map((k) => k.station)])).filter((s): s is string => s !== null))].sort();
-  const tickets = ticketsFor(board, station);
   const timers = policyFor(settings, station);
-  const bands = new Map(tickets.map((t) => [t.courseId, t.state === 'FIRED' ? ageBand(ageSeconds(t.firedAt, now, skew), timers) : 'ok'] as const));
+  const bandOf = (t: Ticket): AgeBand => (t.state === 'FIRED' ? ageBand(ageSeconds(t.firedAt, now, skew), timers) : 'ok');
+  const tickets = sortForBoard(ticketsFor(board, station), bandOf);
+  const bands = new Map(tickets.map((t) => [t.courseId, bandOf(t)] as const));
 
   // A ticket that turns late rings once, so the line hears it without looking up (rules in timers.ts lateBell).
   const snapshot: BandSnapshot = { key: timersKey(settings, station), bands };
@@ -266,6 +292,7 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
               <div class="ticket-head">
                 <strong>{t.table ?? 'No table'}</strong>
                 {t.courseNo > 0 && <span>Course {t.courseNo}</span>}
+                {(t.priority === 'RUSH' || t.priority === 'VIP') && <span class="priority">{t.priority}</span>}
                 {t.state === 'FIRED' && t.firedAt !== null && (
                   <span class="timer" aria-label={bands.get(t.courseId) === 'late' ? 'Late' : undefined}>
                     {formatAge(ageSeconds(t.firedAt, now, skew) ?? 0)}
@@ -273,11 +300,14 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
                 )}
                 <span class="state">{t.state === 'READY' ? 'Ready' : 'Cooking'}</span>
               </div>
+              <AllergenRow allergens={t.allergens} label="Allergies on this table's course" />
               <ul class="lines">
                 {t.lines.map((l) => (
                   <li key={l.lineId}>
+                    <AllergenRow allergens={l.allergens} label={`Allergies for ${l.name}`} />
                     <span class="qty">{l.qty}×</span> {l.name}
-                    {l.modifiers.length > 0 && <div class="mods">{l.modifiers.join(', ')}</div>}
+                    <Mods line={l} />
+                    {l.note != null && <div class="note">“{l.note}”</div>}
                   </li>
                 ))}
               </ul>

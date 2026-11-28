@@ -114,6 +114,15 @@ input[type='radio'], input[type='checkbox'] { width: auto; margin-right: 8px; ac
 .lines li { padding: 8px 0; border-bottom: 1px solid var(--outline-variant); }
 .lines li:last-child { border-bottom: 0; }
 .qty { font-weight: 700; color: var(--primary); }
+/* K4: allergens are red with an icon and the word "ALLERGY"; notes italic; RUSH/VIP is a labelled badge. */
+.allergens { background: var(--error-container); color: var(--on-error-container); font-weight: 700; padding: 6px 10px; border-radius: 8px; margin: 4px 0; border-left: 4px solid var(--error); }
+.ticket > .allergens { margin: 8px 16px 0; }
+.note { font-style: italic; padding-left: 28px; color: var(--on-surface); }
+.ticket-head .priority { font-size: 0.8rem; font-weight: 700; letter-spacing: 0.06em; padding: 4px 10px; border-radius: 999px; background: var(--on-tertiary-container); color: var(--tertiary-container); }
+.hl { font-weight: 700; }
+.hl-red { color: var(--error); }
+.hl-blue { color: #1d4ed8; }
+@media (prefers-color-scheme: dark) { .hl-blue { color: #93b4ff; } }
 .mods { color: var(--on-surface-variant); font-size: 0.9rem; padding-left: 28px; }
 .actions { display: flex; gap: 8px; padding: 0 16px 16px; }
 .actions:empty { display: none; }

@@ -21,22 +21,32 @@ public class KdsTickets {
     /** K3: this line's work at one station (WAITING, COOKING or DONE). */
     public record Task(UUID stationId, String station, String state) {}
 
-    public record Line(UUID lineId, String name, int qty, @Nullable String station, List<String> modifiers, List<Task> tasks) {}
+    /** K4: one of the seeded allergens. */
+    public record Allergen(String code, String label) {}
+
+    /** K4: a chosen modifier and how the kitchen screen marks it: NONE, BOLD, RED or BLUE. */
+    public record Option(String name, String highlight) {}
+
+    /** {@code modifiers} (names only) stays for older screens; {@code options} carries the highlight too. */
+    public record Line(UUID lineId, String name, int qty, @Nullable String station, List<String> modifiers, List<Task> tasks,
+                       @Nullable String note, List<Allergen> allergens, List<Option> options) {}
 
     /**
      * {@code state} uses the POS names (HOLD, FIRED, READY, SERVED); the database's PREPPING shows as FIRED.
      * {@code firedAt} is the server time (ISO-8601, UTC) the course first reached the kitchen; holding and firing
      * again keeps it. Null until the course is first fired. {@code stationsDone/Total}: stations with work on this
-     * course, and how many have finished all of it (expo's "2 of 3").
+     * course, and how many have finished all of it (expo's "2 of 3"). {@code priority} is NORMAL, RUSH or VIP;
+     * {@code allergens} is every line's, so a station screen sees the table's allergies on lines it does not cook.
      */
     public record Ticket(UUID courseId, UUID orderId, @Nullable String table, int courseNo, String state,
-                         @Nullable String firedAt, List<Line> lines, int stationsDone, int stationsTotal) {}
+                         @Nullable String firedAt, List<Line> lines, int stationsDone, int stationsTotal,
+                         String priority, List<Allergen> allergens) {}
 
     private record Head(UUID courseId, UUID orderId, @Nullable String table, int courseNo, String state,
-                        @Nullable String firedAt) {}
+                        @Nullable String firedAt, String priority) {}
 
     private static final String HEAD = """
-            select c.id, c.order_id, c.course_no, c.state, c.fired_at, t.label
+            select c.id, c.order_id, c.course_no, c.state, c.fired_at, t.label, o.priority
             from course c join orders o on o.id = c.order_id left join dining_table t on t.id = o.table_id
             """;
 
@@ -69,17 +79,32 @@ public class KdsTickets {
     private static Head head(java.sql.ResultSet rs) throws java.sql.SQLException {
         OffsetDateTime fired = rs.getObject("fired_at", OffsetDateTime.class);
         return new Head(rs.getObject("id", UUID.class), rs.getObject("order_id", UUID.class), rs.getString("label"),
-                rs.getInt("course_no"), rs.getString("state"), fired == null ? null : fired.toInstant().toString());
+                rs.getInt("course_no"), rs.getString("state"), fired == null ? null : fired.toInstant().toString(),
+                rs.getString("priority"));
     }
 
     private Ticket withLines(Head h) {
-        Map<UUID, List<String>> modifiers = new LinkedHashMap<>();
+        Map<UUID, List<Option>> options = new LinkedHashMap<>();
         db.sql("""
-                select m.order_line_id, m.name_snapshot from order_line_modifier m join order_line l on l.id = m.order_line_id
+                select m.order_line_id, m.name_snapshot, coalesce(o.kds_highlight, 'NONE') as kds_highlight
+                from order_line_modifier m join order_line l on l.id = m.order_line_id
+                left join modifier_option o on o.id = m.modifier_option_id
                 where l.course_id = ? order by m.name_snapshot, m.id""")
                 .params(h.courseId())
-                .query((rs, n) -> modifiers.computeIfAbsent(rs.getObject("order_line_id", UUID.class), k -> new ArrayList<>())
-                        .add(rs.getString("name_snapshot")))
+                .query((rs, n) -> options.computeIfAbsent(rs.getObject("order_line_id", UUID.class), k -> new ArrayList<>())
+                        .add(new Option(rs.getString("name_snapshot"), rs.getString("kds_highlight"))))
+                .list();
+        Map<UUID, List<Allergen>> allergens = new LinkedHashMap<>();
+        java.util.SortedMap<String, Allergen> courseAllergens = new java.util.TreeMap<>();
+        db.sql("""
+                select x.order_line_id, a.code, a.label from order_line_allergen x join allergen a on a.code = x.allergen_code
+                join order_line l on l.id = x.order_line_id where l.course_id = ? order by a.code""")
+                .params(h.courseId())
+                .query((rs, n) -> {
+                    Allergen a = new Allergen(rs.getString("code"), rs.getString("label"));
+                    courseAllergens.put(a.code(), a);
+                    return allergens.computeIfAbsent(rs.getObject("order_line_id", UUID.class), k -> new ArrayList<>()).add(a);
+                })
                 .list();
         Map<UUID, List<Task>> tasks = new LinkedHashMap<>();
         Map<UUID, Boolean> stationDone = new LinkedHashMap<>(); // station -> all of its tasks on this course are DONE
@@ -98,18 +123,20 @@ public class KdsTickets {
                 .list();
         int done = (int) stationDone.values().stream().filter(Boolean::booleanValue).count();
         List<Line> lines = db.sql("""
-                select l.id, l.name_snapshot, l.qty, s.name as station
+                select l.id, l.name_snapshot, l.qty, s.name as station, l.kitchen_note
                 from order_line l join menu_item m on m.id = l.menu_item_id left join kds_station s on s.id = m.kds_station_id
                 where l.course_id = ? order by l.name_snapshot, l.id""")
                 .params(h.courseId())
                 .query((rs, n) -> {
                     UUID id = rs.getObject("id", UUID.class);
+                    List<Option> opts = List.copyOf(options.getOrDefault(id, List.of()));
                     return new Line(id, rs.getString("name_snapshot"), rs.getInt("qty"), rs.getString("station"),
-                            List.copyOf(modifiers.getOrDefault(id, List.of())), List.copyOf(tasks.getOrDefault(id, List.of())));
+                            opts.stream().map(Option::name).toList(), List.copyOf(tasks.getOrDefault(id, List.of())),
+                            rs.getString("kitchen_note"), List.copyOf(allergens.getOrDefault(id, List.of())), opts);
                 })
                 .list();
         return new Ticket(h.courseId(), h.orderId(), h.table(), h.courseNo(), posState(h.state()), h.firedAt(), lines,
-                done, stationDone.size());
+                done, stationDone.size(), h.priority(), List.copyOf(courseAllergens.values()));
     }
 
     static String posState(String dbState) {

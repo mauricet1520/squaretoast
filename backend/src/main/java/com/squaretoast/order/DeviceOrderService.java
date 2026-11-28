@@ -28,10 +28,15 @@ public class DeviceOrderService {
 
     /**
      * A line as the device sent it. The device's prices are never used: the line and each option are priced and
-     * named from the menu.
+     * named from the menu. K4: {@code note} is the cook's note (trimmed; blank means none; at most
+     * {@value #MAX_NOTE} characters) and {@code allergens} are seeded allergen codes.
      */
     public record PlacedLine(UUID lineId, UUID courseId, int course, int seat, UUID menuItemId, int quantity,
-                             List<UUID> optionIds) {}
+                             List<UUID> optionIds, @Nullable String note, List<String> allergens) {}
+
+    static final int MAX_NOTE = 140;
+
+    private static final java.util.Set<String> PRIORITIES = java.util.Set.of("NORMAL", "RUSH", "VIP");
 
     private record MenuLine(long priceCents, String taxCategory, String temp, String name) {}
 
@@ -56,13 +61,15 @@ public class DeviceOrderService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void placeOrder(UUID device, UUID location, UUID orderId, @Nullable String tableLabel, List<PlacedLine> lines,
-                           @Nullable UUID posCheckId, @Nullable Long placedAtMillis) {
-        if (lines.isEmpty()) {
+                           @Nullable UUID posCheckId, @Nullable Long placedAtMillis, @Nullable String priority) {
+        String kitchenPriority = priority == null ? "NORMAL" : priority;
+        if (lines.isEmpty() || !PRIORITIES.contains(kitchenPriority)) {
             throw new OrderRejected("INVALID_MUTATION");
         }
         if (lines.size() > OrderLimits.MAX_LINES || lines.stream().anyMatch(l -> l.quantity() > OrderLimits.MAX_QTY
                 || l.optionIds().size() > OrderLimits.MAX_OPTIONS_PER_LINE
-                || l.optionIds().stream().distinct().count() != l.optionIds().size())) { // a repeat would charge twice
+                || l.optionIds().stream().distinct().count() != l.optionIds().size() // a repeat would charge twice
+                || Objects.requireNonNullElse(kitchenNote(l.note()), "").length() > MAX_NOTE)) {
             throw new OrderRejected("INVALID_LINE");
         }
         Map<Integer, UUID> courses = new LinkedHashMap<>();
@@ -85,11 +92,12 @@ public class DeviceOrderService {
 
         // Plan 19.6: tax by the local date of sale. The device's clock is trusted only within the last 72 hours.
         db.sql("""
-                insert into orders(id, location_id, table_id, fulfillment_channel, origin_device_id, sold_on)
+                insert into orders(id, location_id, table_id, fulfillment_channel, origin_device_id, sold_on, priority)
                 select cast(? as uuid), cast(? as uuid), cast(? as uuid), 'DINE_IN', cast(? as uuid), cast(greatest(now() - interval '72 hours',
-                           least(now(), coalesce(to_timestamp(cast(? as bigint) / 1000.0), now()))) at time zone l.timezone as date)
+                           least(now(), coalesce(to_timestamp(cast(? as bigint) / 1000.0), now()))) at time zone l.timezone as date), ?
                 from location l where l.id = ?""")
-                .params(java.util.Arrays.asList(orderId, location, table, device, placedAtMillis, location)).update();
+                .params(java.util.Arrays.asList(orderId, location, table, device, placedAtMillis, kitchenPriority, location))
+                .update();
         Map<Integer, UUID> seatIds = new LinkedHashMap<>();
         for (int seat : seats) {
             UUID id = UUID.randomUUID();
@@ -122,11 +130,20 @@ public class DeviceOrderService {
                     .optional().orElseThrow(() -> new OrderRejected("ITEM_NOT_AT_LOCATION"));
             db.sql("""
                     insert into order_line(id, order_id, seat_id, course_id, menu_item_id, qty, unit_price_cents,
-                                           tax_category, temp, name_snapshot)
-                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
-                    .params(l.lineId(), orderId, Objects.requireNonNull(seatIds.get(l.seat())), l.courseId(), l.menuItemId(), l.quantity(),
-                            m.priceCents(), m.taxCategory(), m.temp(), m.name())
+                                           tax_category, temp, name_snapshot, kitchen_note)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+                    .params(java.util.Arrays.asList(l.lineId(), orderId, Objects.requireNonNull(seatIds.get(l.seat())),
+                            l.courseId(), l.menuItemId(), l.quantity(), m.priceCents(), m.taxCategory(), m.temp(), m.name(),
+                            kitchenNote(l.note())))
                     .update();
+            for (String code : new TreeSet<>(l.allergens())) {
+                int known = db.sql("""
+                        insert into order_line_allergen(order_line_id, allergen_code)
+                        select ?, code from allergen where code = ?""").params(l.lineId(), code).update();
+                if (known == 0) {
+                    throw new OrderRejected("INVALID_LINE"); // only the seeded allergens; anything else goes in the note
+                }
+            }
             for (UUID optionId : l.optionIds()) {
                 // Only an option in a group linked to this item, at this location; named and priced by the server.
                 MenuOption o = db.sql("""
@@ -228,13 +245,16 @@ public class DeviceOrderService {
         if (!stationHere) {
             throw new OrderRejected("NOT_FOUND");
         }
+        CourseState current = fromDb(state);
+        if (current != CourseState.FIRED && current != CourseState.READY) {
+            throw new OrderRejected("NOTHING_TO_MOVE"); // held or served: the course, not a station, decides
+        }
         int moved = bump
                 ? kitchen.move(courseId, stationId, List.of("COOKING"), "DONE", device)
                 : kitchen.move(courseId, stationId, List.of("DONE"), "COOKING", device);
         if (moved == 0) {
             throw new OrderRejected("NOTHING_TO_MOVE");
         }
-        CourseState current = fromDb(state);
         if (bump && current == CourseState.FIRED && kitchen.open(courseId) == 0) {
             setCourse(courseId, state, "READY", device, "ALL_STATIONS_DONE");
         } else if (!bump && current == CourseState.READY) {
@@ -247,6 +267,14 @@ public class DeviceOrderService {
         db.sql("update course set state = ?, version = version + 1 where id = ?").params(to, courseId).update();
         db.sql("insert into course_transition(course_id, from_state, to_state, actor_id, reason) values (?, ?, ?, ?, ?)")
                 .params(courseId, from, to, device, reason).update();
+    }
+
+    private static @Nullable String kitchenNote(@Nullable String note) {
+        if (note == null) {
+            return null;
+        }
+        String s = note.strip();
+        return s.isEmpty() ? null : s;
     }
 
     /** The database keeps the KDS-only PREPPING state; to the POS it is still fired. */

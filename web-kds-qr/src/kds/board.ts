@@ -1,9 +1,16 @@
 import type { CourseState } from '../shared/course';
+import type { AgeBand } from './timers';
 
 export type TaskState = 'WAITING' | 'COOKING' | 'DONE';
 
 /** K3: a line's work at one station. The cloud sends these; the LAN hub does not yet (K2b). */
 export type StationTask = { stationId: string; station: string; state: TaskState };
+
+/** K4: one of the seeded allergens (code is stable, label is for people). */
+export type Allergen = { code: string; label: string };
+export type Highlight = 'NONE' | 'BOLD' | 'RED' | 'BLUE';
+export type LineOption = { name: string; highlight: Highlight };
+export type Priority = 'NORMAL' | 'RUSH' | 'VIP';
 
 export type TicketLine = {
   lineId: string;
@@ -12,6 +19,10 @@ export type TicketLine = {
   station: string | null;
   modifiers: string[];
   tasks?: StationTask[];
+  /** K4 fields; the LAN hub does not send them yet (K2b). */
+  note?: string | null;
+  allergens?: Allergen[];
+  options?: LineOption[];
 };
 
 /** One fired course as the kitchen sees it; every `course` event carries the whole ticket. */
@@ -27,6 +38,9 @@ export type Ticket = {
   /** K3: stations with work on this course, and how many have finished it. */
   stationsDone?: number;
   stationsTotal?: number;
+  /** K4: rush/VIP, and every allergen on the course (kept when station filtering drops lines). */
+  priority?: Priority;
+  allergens?: Allergen[];
 };
 
 export type Board = { lastSeq: number; tickets: ReadonlyMap<string, Ticket> };
@@ -87,6 +101,20 @@ export function stationWork(t: Ticket, station: string | null): { stationId: str
     return { stationId: first.stationId, action: 'BUMP' };
   }
   return mine.every((k) => k.state === 'DONE') ? { stationId: first.stationId, action: 'RECALL' } : null;
+}
+
+const BAND_RANK: Record<AgeBand, number> = { late: 0, warn: 1, ok: 2 };
+
+/**
+ * K4: late tickets first, then warn, then ok; within a band RUSH and VIP before NORMAL; otherwise the order the
+ * board already has (first fired first). Returns a new array.
+ */
+export function sortForBoard(tickets: readonly Ticket[], band: (t: Ticket) => AgeBand): Ticket[] {
+  const urgent = (t: Ticket): number => (t.priority === 'RUSH' || t.priority === 'VIP' ? 0 : 1);
+  return tickets
+    .map((t, i) => ({ t, i, b: BAND_RANK[band(t)], u: urgent(t) }))
+    .sort((x, y) => x.b - y.b || x.u - y.u || x.i - y.i)
+    .map((x) => x.t);
 }
 
 /** Expo's view: one chip per station with work on the ticket, in the order the server lists them. */

@@ -3,6 +3,7 @@ import { ApiError, call, store } from '../shared/api';
 import { type CourseAction, type CourseState } from '../shared/course';
 import { Bell } from './bell';
 import { applyEvent, emptyBoard, fromSnapshot, ticketsFor, type Board, type Ticket } from './board';
+import { fromHubEvent, type HubEvent } from './hub';
 import { takePairingToken } from './pairing';
 import { ReconnectingStream } from './stream';
 import { ageBand, ageSeconds, formatAge, lateBell, policyFor, skewMs, timersKey, type BandSnapshot, type KdsSettings } from './timers';
@@ -83,8 +84,6 @@ function Enroll({ onEnrolled }: { onEnrolled: (token: string) => void }) {
     </main>
   );
 }
-
-type HubCourse = { hubSeq: number; courseId: string; state: CourseState };
 
 function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void }) {
   const [board, setBoard] = useState<Board>(emptyBoard);
@@ -167,8 +166,9 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
           open: (url) => new EventSource(url),
           topics: ['course'],
           onEvent: (_topic, _seq, data) => {
-            const c = data as HubCourse;
-            onCourse(++hubSeq, { courseId: c.courseId, orderId: '', table: null, courseNo: 0, state: c.state, firedAt: null, lines: [] });
+            const { ticket, hubTime } = fromHubEvent(data as HubEvent);
+            if (hubTime !== null) setSkew(skewMs(hubTime, Date.now()));
+            onCourse(++hubSeq, ticket);
           },
           onStatus: (up) => {
             if (up) {

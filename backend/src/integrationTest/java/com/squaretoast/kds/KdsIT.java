@@ -10,6 +10,7 @@ import com.squaretoast.testsupport.MenuFixture;
 import com.squaretoast.testsupport.SseClient;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -232,5 +233,79 @@ class KdsIT {
         assertThat(d.board(null).statusCode()).isEqualTo(401);
         assertThat(d.streamTicketResponse(null).statusCode()).isEqualTo(401);
         assertThat(d.transition(null, mains, "FIRE", "HOLD").statusCode()).isEqualTo(401);
+        assertThat(d.kdsSettings(null).statusCode()).isEqualTo(401);
+    }
+
+    // ---- K1: ticket timers and colour alerts (docs/plans/kds-ops.md) ----
+
+    @Test
+    void aTicketCarriesWhenItWasFirstFiredAndHoldingAndRefiringKeepsIt() throws Exception {
+        Instant before = Instant.now().minusSeconds(2);
+        d.transition(kds.token(), mains, "FIRE", "HOLD");
+        Instant firedAt = Instant.parse(body(d.board(kds.token())).get("tickets").get(0).get("firedAt").asString());
+        assertThat(firedAt).isBetween(before, Instant.now().plusSeconds(2));
+
+        try (SseClient stream = SseClient.open(d.kdsStreamUrl(d.streamTicket(kds.token()), null), null)) {
+            d.sync(pos.token(), List.of(d.courseTransitioned(UUID.randomUUID(), order, mains, "UNFIRE", "FIRED", "HOLD")));
+            assertThat(stream.next(WAIT).data().get("state").asString()).isEqualTo("HOLD");
+            d.sync(pos.token(), List.of(d.courseTransitioned(UUID.randomUUID(), order, mains, "FIRE", "HOLD", "FIRED")));
+            SseClient.Event refired = stream.next(WAIT);
+            assertThat(Instant.parse(refired.data().get("firedAt").asString())).isEqualTo(firedAt);
+        }
+        assertThat(Instant.parse(body(d.board(kds.token())).get("tickets").get(0).get("firedAt").asString()))
+                .isEqualTo(firedAt);
+    }
+
+    @Test
+    void aCourseFiredThroughSyncAlsoGetsAFiredTime() {
+        d.sync(pos.token(), List.of(d.courseTransitioned(UUID.randomUUID(), order, sides, "FIRE", "HOLD", "FIRED")));
+        JsonNode t = body(d.board(kds.token())).get("tickets").get(0);
+        assertThat(t.get("courseId").asString()).isEqualTo(sides.toString());
+        assertThat(t.get("firedAt").isString()).isTrue();
+    }
+
+    @Test
+    void theBoardSaysTheServerTimeSoScreensCanCorrectTheirClock() {
+        Instant before = Instant.now().minusSeconds(2);
+        Instant serverTime = Instant.parse(body(d.board(kds.token())).get("serverTime").asString());
+        assertThat(serverTime).isBetween(before, Instant.now().plusSeconds(2));
+    }
+
+    @Test
+    void settingsGiveTheDefaultTimerColoursUntilTheLocationSetsItsOwn() {
+        JsonNode s = body(d.kdsSettings(kds.token()));
+        assertThat(s.get("warnAfterSeconds").asInt()).isEqualTo(480);
+        assertThat(s.get("lateAfterSeconds").asInt()).isEqualTo(900);
+        assertThat(s.get("stations")).isEmpty();
+    }
+
+    @Test
+    void settingsGiveTheLocationsTimersAndEachStationsOverride() {
+        UUID grill = d.row("select id from kds_station where location_id = ? and name = 'Grill'", loc)
+                .values().stream().map(v -> (UUID) v).findFirst().orElseThrow();
+        m.exec("insert into kds_alert_policy(location_id, station_id, warn_after_s, late_after_s) values (?, null, 300, 600)", loc);
+        m.exec("insert into kds_alert_policy(location_id, station_id, warn_after_s, late_after_s) values (?, ?, 120, 240)", loc, grill);
+        UUID other = m.location();
+        m.exec("insert into kds_alert_policy(location_id, station_id, warn_after_s, late_after_s) values (?, null, 60, 90)", other);
+
+        JsonNode s = body(d.kdsSettings(kds.token()));
+        assertThat(s.get("warnAfterSeconds").asInt()).isEqualTo(300);
+        assertThat(s.get("lateAfterSeconds").asInt()).isEqualTo(600);
+        assertThat(s.get("stations")).hasSize(1);
+        JsonNode g = s.get("stations").get(0);
+        assertThat(g.get("station").asString()).isEqualTo("Grill");
+        assertThat(g.get("warnAfterSeconds").asInt()).isEqualTo(120);
+        assertThat(g.get("lateAfterSeconds").asInt()).isEqualTo(240);
+    }
+
+    @Test
+    void aLateTimeMustComeAfterTheWarnTime() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> m.exec(
+                "insert into kds_alert_policy(location_id, station_id, warn_after_s, late_after_s) values (?, null, 600, 600)", loc))
+                .rootCause().hasMessageContaining("violates check constraint");
+        m.exec("insert into kds_alert_policy(location_id, station_id, warn_after_s, late_after_s) values (?, null, 600, 601)", loc);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> m.exec(
+                "insert into kds_alert_policy(location_id, station_id, warn_after_s, late_after_s) values (?, null, 60, 90)", loc))
+                .rootCause().hasMessageContaining("duplicate key"); // one location default, even with a null station
     }
 }

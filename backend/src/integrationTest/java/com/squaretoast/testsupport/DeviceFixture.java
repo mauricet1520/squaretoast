@@ -261,6 +261,10 @@ public final class DeviceFixture {
         return send("GET", "/checks/" + check + "/bill", null, token);
     }
 
+    public HttpResponse<String> kdsSettings(@Nullable String token) {
+        return send("GET", "/kds/settings", null, token);
+    }
+
     public HttpResponse<String> board(@Nullable String token) {
         return send("GET", "/kds/board", null, token);
     }

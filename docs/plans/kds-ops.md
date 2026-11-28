@@ -377,3 +377,14 @@ held or served course is refused (409 `NOTHING_TO_MOVE`).
 board) against the §8 target; batch by `course_id = any(?)` in its own slice with a query-count test, before K5.
 The allergens-kept web test is a regression pin (it passed before the change). Highlights now carry a marker per
 colour, not colour alone.
+
+### 10.5 Board query fix (started 2026-11-28 on the user's go-ahead)
+
+Today `board()` runs one head query and then 4 more per ticket (options, allergens, tasks, lines): 801 queries for a
+200-ticket board. **Fix:** keep the head query, then run each of the 4 detail queries once for all the board's courses
+(`l.course_id = any(?)` with a `uuid[]`), group the rows by course in Java and build the same tickets. `ticket(id)`
+uses the same path with a list of one. Output shape and order do not change. No migration.
+
+**RED tests first** — `BoardQueryCountIT` (counts statements through a wrapping `DataSource`): the board for 1 ticket
+and for 20 tickets runs the same number of queries, at most 5; batched lines, options, allergens and tasks stay on their
+own ticket. Existing `KdsIT`, `KitchenTaskIT` and `KitchenFlagsIT` pin the shape.

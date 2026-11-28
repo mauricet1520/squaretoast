@@ -41,7 +41,7 @@ class KdsController {
     record TransitionRequest(@Nullable String action, @Nullable String expectedFrom) {}
 
     /** {@code serverTime} lets a screen correct its own clock before it shows ticket ages. */
-    record BoardView(long lastSeq, String serverTime, List<Ticket> tickets) {}
+    record BoardView(long lastSeq, String serverTime, List<Ticket> tickets, List<Ticket> held) {}
 
     record StationTimers(String station, int warnAfterSeconds, int lateAfterSeconds) {}
 
@@ -84,7 +84,7 @@ class KdsController {
     @GetMapping(path = "/kds/board", version = "1")
     BoardView board(@RequestAttribute(DevicePrincipal.ATTRIBUTE) DevicePrincipal device) {
         long head = streams.head(device.locationId());
-        return new BoardView(head, Instant.now().toString(), tickets.board(device.locationId()));
+        return new BoardView(head, Instant.now().toString(), tickets.board(device.locationId()), tickets.held(device.locationId()));
     }
 
     @GetMapping(path = "/kds/settings", version = "1")

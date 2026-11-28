@@ -37,7 +37,8 @@ function Mods({ line }: { line: TicketLine }) {
   );
 }
 
-type Snapshot = { lastSeq: number; serverTime: string; tickets: Ticket[] };
+/** `held` (K5b) is absent from older servers. */
+type Snapshot = { lastSeq: number; serverTime: string; tickets: Ticket[]; held?: Ticket[] };
 
 const TOKEN_KEY = 'kds.deviceToken';
 const local = store('local');
@@ -166,7 +167,7 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
         }
         if (cancelled) return;
         setSkew(skewMs(snapshot.serverTime, Date.now()));
-        setBoard(fromSnapshot(snapshot.tickets, snapshot.lastSeq));
+        setBoard(fromSnapshot(snapshot.tickets, snapshot.lastSeq, snapshot.held ?? []));
         stream = new ReconnectingStream({
           from: snapshot.lastSeq,
           ticket: async () => (await call<{ ticket: string }>('/kds/stream-tickets', { method: 'POST', body: {}, token: mode.token })).ticket,
@@ -248,7 +249,7 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
     if (err instanceof ApiError && err.status === 409 && mode.kind === 'cloud') {
       const snap = await call<Snapshot>('/kds/board', { token: mode.token });
       setSkew(skewMs(snap.serverTime, Date.now()));
-      setBoard(fromSnapshot(snap.tickets, Math.max(snap.lastSeq, boardRef.current.lastSeq)));
+      setBoard(fromSnapshot(snap.tickets, Math.max(snap.lastSeq, boardRef.current.lastSeq), snap.held ?? []));
     }
   }
 
@@ -306,6 +307,7 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
                 {rows.map((r) => (
                   <li key={r.key}>
                     <span class="qty">{r.qty}</span> {r.name}
+                    {r.held > 0 && <span class="held"> · {r.held} held</span>}
                     {r.modifiers.length > 0 && <div class="mods">{r.modifiers.join(', ')}</div>}
                   </li>
                 ))}

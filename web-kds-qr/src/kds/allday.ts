@@ -1,7 +1,8 @@
 import type { Board, TicketLine } from './board';
 
 export type AllDayGroup = 'item' | 'itemModifiers';
-export type AllDayRow = { key: string; name: string; modifiers: string[]; qty: number };
+/** `qty` is fired and still cooking; `held` (K5b) is on held courses, coming next. */
+export type AllDayRow = { key: string; name: string; modifiers: string[]; qty: number; held: number };
 
 /** Whether this line is still work for the screen: its station's task, or any station's on expo, is not done. */
 function stillCooking(l: TicketLine, station: string | null): boolean {
@@ -22,20 +23,23 @@ function stillCooking(l: TicketLine, station: string | null): boolean {
  */
 export function allDay(board: Board, station: string | null, groupBy: AllDayGroup): AllDayRow[] {
   const rows = new Map<string, AllDayRow>();
-  for (const t of board.tickets.values()) {
-    if (t.state !== 'FIRED') continue;
-    for (const l of t.lines) {
-      if (l.qty <= 0 || !stillCooking(l, station)) continue;
-      const modifiers = groupBy === 'itemModifiers' ? [...l.modifiers].sort() : [];
-      const key = JSON.stringify([l.name, modifiers]);
-      const row = rows.get(key);
-      if (row === undefined) {
-        rows.set(key, { key, name: l.name, modifiers, qty: l.qty });
-      } else {
-        row.qty += l.qty;
-      }
+  const add = (l: TicketLine, field: 'qty' | 'held') => {
+    if (l.qty <= 0 || !stillCooking(l, station)) return;
+    const modifiers = groupBy === 'itemModifiers' ? [...l.modifiers].sort() : [];
+    const key = JSON.stringify([l.name, modifiers]);
+    let row = rows.get(key);
+    if (row === undefined) {
+      row = { key, name: l.name, modifiers, qty: 0, held: 0 };
+      rows.set(key, row);
     }
+    row[field] += l.qty;
+  };
+  for (const t of board.tickets.values()) {
+    if (t.state === 'FIRED') t.lines.forEach((l) => add(l, 'qty'));
   }
-  return [...rows.values()].sort((a, b) =>
-    b.qty - a.qty || a.name.localeCompare(b.name) || a.modifiers.join('\u0000').localeCompare(b.modifiers.join('\u0000')));
+  for (const t of board.held.values()) {
+    t.lines.forEach((l) => add(l, 'held'));
+  }
+  return [...rows.values()].sort((a, b) => b.qty - a.qty || b.held - a.held || a.name.localeCompare(b.name)
+    || a.modifiers.join('\u0000').localeCompare(b.modifiers.join('\u0000')));
 }

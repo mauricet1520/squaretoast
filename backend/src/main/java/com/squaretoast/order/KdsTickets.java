@@ -80,6 +80,26 @@ public class KdsTickets {
         return withLines(heads);
     }
 
+    /**
+     * K5b: held courses at {@code location}, for the all-day count of what is coming. Only orders staff have
+     * accepted (a guest order waiting for staff is not kitchen work yet), oldest order first, then course number.
+     */
+    public List<Ticket> held(UUID location) {
+        List<Head> heads = db.sql(HEAD + """
+                where o.location_id = ? and o.status in ('COMMITTED', 'CLOSED') and c.state = 'HOLD'
+                order by o.committed_at nulls last, o.id, c.course_no, c.id
+                limit ?""")
+                .params(location, MAX_BOARD)
+                .query((rs, n) -> head(rs))
+                .list();
+        return withLines(heads);
+    }
+
+    /** K5b: the courses of one order, so a new order's held courses reach kitchen screens. */
+    public List<UUID> courses(UUID orderId) {
+        return db.sql("select id from course where order_id = ? order by course_no, id").params(orderId).query(UUID.class).list();
+    }
+
     private static Head head(java.sql.ResultSet rs) throws java.sql.SQLException {
         OffsetDateTime fired = rs.getObject("fired_at", OffsetDateTime.class);
         return new Head(rs.getObject("id", UUID.class), rs.getObject("order_id", UUID.class), rs.getString("label"),

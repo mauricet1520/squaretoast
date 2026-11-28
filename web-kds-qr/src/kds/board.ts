@@ -43,16 +43,21 @@ export type Ticket = {
   allergens?: Allergen[];
 };
 
-export type Board = { lastSeq: number; tickets: ReadonlyMap<string, Ticket> };
+/** K5b: `held` keeps HOLD courses apart; they never render as tickets, only in the all-day counts. */
+export type Board = { lastSeq: number; tickets: ReadonlyMap<string, Ticket>; held: ReadonlyMap<string, Ticket> };
 
 const ON_BOARD: ReadonlySet<CourseState> = new Set(['FIRED', 'READY']);
 
 export function emptyBoard(): Board {
-  return { lastSeq: 0, tickets: new Map() };
+  return { lastSeq: 0, tickets: new Map(), held: new Map() };
 }
 
-export function fromSnapshot(tickets: readonly Ticket[], seq: number): Board {
-  return { lastSeq: seq, tickets: new Map(tickets.filter((t) => ON_BOARD.has(t.state)).map((t) => [t.courseId, t])) };
+export function fromSnapshot(tickets: readonly Ticket[], seq: number, held: readonly Ticket[] = []): Board {
+  return {
+    lastSeq: seq,
+    tickets: new Map(tickets.filter((t) => ON_BOARD.has(t.state)).map((t) => [t.courseId, t])),
+    held: new Map(held.filter((t) => t.state === 'HOLD').map((t) => [t.courseId, t])),
+  };
 }
 
 /** Applies a stream event. Replays and duplicates (seq at or below what the board has) change nothing. */
@@ -61,12 +66,18 @@ export function applyEvent(board: Board, seq: number, ticket: Ticket): Board {
     return board;
   }
   const tickets = new Map(board.tickets); // a Map keeps first-insertion order when a key is updated
+  const held = new Map(board.held);
   if (ON_BOARD.has(ticket.state)) {
     tickets.set(ticket.courseId, ticket);
   } else {
     tickets.delete(ticket.courseId);
   }
-  return { lastSeq: seq, tickets };
+  if (ticket.state === 'HOLD') {
+    held.set(ticket.courseId, ticket);
+  } else {
+    held.delete(ticket.courseId);
+  }
+  return { lastSeq: seq, tickets, held };
 }
 
 /** Tickets for one station (only that station's lines), or every ticket when station is null. */

@@ -34,8 +34,11 @@ public class OrderCommitService {
     private final MenuRepository menus;
     private final RealtimePublisher realtime;
     private final KitchenTasks tasks;
+    private final KdsTickets tickets;
 
-    OrderCommitService(JdbcClient jdbc, MenuRepository menus, RealtimePublisher realtime, KitchenTasks tasks) {
+    OrderCommitService(JdbcClient jdbc, MenuRepository menus, RealtimePublisher realtime, KitchenTasks tasks,
+                       KdsTickets tickets) {
+        this.tickets = tickets;
         this.jdbc = jdbc;
         this.menus = menus;
         this.realtime = realtime;
@@ -90,6 +93,10 @@ public class OrderCommitService {
                 .params(orderId).query(Boolean.class).single();
         if (guestOrder) { // Slice 13: every POS drops its Accept button and shows the new check
             realtime.publish(location, Topics.ORDER, () -> new Accepted(orderId, "ACCEPTED"));
+        }
+        // K5b: kitchen screens hear of the new order's held courses now, not at their next board fetch.
+        for (UUID course : tickets.courses(orderId)) {
+            realtime.publish(location, Topics.COURSE, () -> tickets.ticket(course).orElseThrow());
         }
     }
 

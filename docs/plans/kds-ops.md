@@ -408,3 +408,9 @@ all-day shows "fired / held" per row. RED: a `KdsIT` case for the held list, and
 
 **RED tests first (K5a)** — `allday.test.ts`: totals across fired tickets without ready ones; station filter and
 bumped work; expo rule; modifier grouping regardless of pick order; a served event drops the count; empty board.
+
+**Audit notes (2026-11-28).** The station rule matches `ticketsFor`. Fixed: qty-0 lines made a "0 Burger" row (now
+skipped); the grouping button changed its label while also using `aria-pressed` (now a fixed label). Added pins for
+hub lines with no tasks, a line with tasks at two stations, waiting work and a repeated modifier (these passed before
+the fix). Left on purpose: no live region on the panel, since a busy kitchen would make a screen reader talk
+non-stop. The ticket list itself has none either.

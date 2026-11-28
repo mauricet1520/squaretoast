@@ -25,7 +25,7 @@ export function allDay(board: Board, station: string | null, groupBy: AllDayGrou
   for (const t of board.tickets.values()) {
     if (t.state !== 'FIRED') continue;
     for (const l of t.lines) {
-      if (!stillCooking(l, station)) continue;
+      if (l.qty <= 0 || !stillCooking(l, station)) continue;
       const modifiers = groupBy === 'itemModifiers' ? [...l.modifiers].sort() : [];
       const key = JSON.stringify([l.name, modifiers]);
       const row = rows.get(key);

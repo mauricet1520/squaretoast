@@ -296,7 +296,7 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
             <h2>All day</h2>
             <button aria-pressed={allDayGroup === 'itemModifiers'}
               onClick={() => setAllDayGroup((g) => (g === 'item' ? 'itemModifiers' : 'item'))}>
-              {allDayGroup === 'item' ? 'Split by modifiers' : 'Items only'}
+              Split by modifiers
             </button>
           </div>
           {(() => {

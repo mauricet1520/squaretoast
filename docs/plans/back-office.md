@@ -522,3 +522,16 @@ Open questions for the owner:
 2. Can the POS ring an item whose menu is closed? (Draft: yes, under "Closed now"; QR cannot.)
 3. Menu-specific prices (happy hour)? (Draft: not in B8.)
 4. V12 and V13 are held by the kds-ops branch, so they will land after V14–V18. Turn on Flyway `outOfOrder` for that merge, or renumber them? (Draft: renumber them on that branch before it merges, so production never runs out of order.)
+
+### B8 as built (audit 2026-11-29)
+- Menus, hours and channels are in `V18`; the API is `/admin/catalog/menus` as planned. Hours use day names (`MON`..`SUN`) in the API and a mask in the database.
+- Sections have no stable ids: the catalog side replaces them on each `PUT .../sections`, and publish replaces a store menu's sections, hours and channels whole. So `catalog_publication` gained only `MENU`, not `SECTION`. Nothing references a section, so nothing is lost.
+- `MenuHours` turns each window into real instants. A start in a skipped hour opens when the clock jumps; a boundary in a repeated hour counts once (its first time).
+- Guest QR: only items in an open QR menu show, and an order for any other item is refused with `ITEM_CLOSED` and the item id. The POS lists every active, POS-visible item, plus its menus with `openNow`, hours, the store `timezone` and `nextChangeAt`. Sections never name an item the view leaves out.
+- The full suite passed (306 tests) after the feature commit, before the audit fixes.
+- The audit found no CLAUDE.md break and nothing high. Fixed: section ids for hidden items, archive audit before and after, and far fewer queries on the guest path (one query each for hours and sections).
+- Open (low), for later:
+  - the Android POS has no Kotlin `MenuHours` yet, and the POS, KDS and QR clients do not use menus or reload on `menu` (client work);
+  - the version-bump triggers fire per row, so one big `PUT .../sections` bumps `catalog_version` many times (harmless, a hot row);
+  - a store with menus but none on QR shows guests nothing (as planned); the admin UI should warn;
+  - a store menu section holding a hand-made store item always looks changed on publish.

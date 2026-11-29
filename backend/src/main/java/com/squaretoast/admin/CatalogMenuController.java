@@ -229,7 +229,7 @@ class CatalogMenuController {
                 .params(id).update();
         if (archived == 1) {
             audit.record(new AuditLog.Entry(admin.merchantId(), locationOf(m), AuditLog.Actor.user(admin.userId()), null,
-                    "CATALOG_MENU_ARCHIVED", "catalog_menu", id, null, null));
+                    "CATALOG_MENU_ARCHIVED", "catalog_menu", id, Map.of("archived", false), Map.of("archived", true)));
         }
         return ResponseEntity.noContent().build();
     }

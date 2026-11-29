@@ -17,8 +17,15 @@ public final class MenuViews {
     /** Items for which {@code include} is true (e.g. only QR-visible ones for guests), plus the channel's menus (B8). */
     public static MenuView view(LocationMenu menu, Predicate<UUID> include, StoreMenus.Snapshot menus) {
         Availability a = Availability.of(menu.levels());
-        return new MenuView(menu.items().stream().filter(i -> include.test(i.id()))
-                .map(i -> item(i, a, menu.currency().code())).toList(), menus.timezone(), menus.nextChangeAt(), menus.menus());
+        List<ItemView> items = menu.items().stream().filter(i -> include.test(i.id()))
+                .map(i -> item(i, a, menu.currency().code())).toList();
+        java.util.Set<UUID> shown = new java.util.HashSet<>();
+        items.forEach(i -> shown.add(i.id()));
+        // Sections never name an item the view leaves out (hidden on this channel, or inactive).
+        List<StoreMenus.MenuInfo> infos = menus.menus().stream().map(m -> new StoreMenus.MenuInfo(m.id(), m.name(), m.openNow(),
+                m.hours(), m.sections().stream().map(s -> new StoreMenus.SectionView(s.name(),
+                        s.itemIds().stream().filter(shown::contains).toList())).toList())).toList();
+        return new MenuView(items, menus.timezone(), menus.nextChangeAt(), infos);
     }
 
     private static ItemView item(MenuItem i, Availability a, String currency) {

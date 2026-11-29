@@ -421,3 +421,42 @@ Open questions for the owner:
   - linking needs only MENU_EDIT, so a user can attach a group that already has priced options (as planned);
   - group archive needs no `If-Match` and keeps its links, so B7 must skip archived groups;
   - the group list runs several queries per group.
+
+---
+
+## 13. B7 publish the catalog to stores (DRAFT, not approved)
+
+Why: B5 and B6 built one catalog, but the POS, KDS and QR still read each store's own `menu_item`, `modifier_group` and `modifier_option` rows (V1). B7 copies the catalog into those rows, so a group admin changes a burger once and every store gets it. Toast calls this "publish"; Square pushes changes straight away. B7 does it on purpose, with a preview first, so nothing changes mid-shift by accident.
+
+- **Who:** `MENU_PUBLISH` at each target store (owners and group admins today; GMs lack it). Foreign ids are 404 before any 403.
+- **What a publish does, per store, in one transaction:**
+  - every live catalog item that covers the store becomes (or updates) one `menu_item`, with its price resolved by B5's rule (override, then level, then base);
+  - every live modifier group linked to those items becomes (or updates) a `modifier_group`, its options become `modifier_option` rows with the store's delta (override, else base), and the links become `menu_item_modifier_group`;
+  - rows are updated in place, never deleted, so past orders keep their `menu_item_id` and `modifier_option_id`;
+  - an item or option that was archived, unlinked, or no longer covers the store is set `active = false`.
+- **What publish never touches** (the store keeps them): `kds_station_id`, `visible_pos`, `visible_qr`, inventory links and 86 state. Hand-made store rows that never came from the catalog are left alone.
+- **Safety:**
+  - open orders keep their snapshot prices (`order_line.unit_price_cents`), so a publish never changes a check already rung in;
+  - before writing, the server checks that every published item's cheapest valid choice (base price plus the most negative deltas it must pick) is not below zero, else 422 with the item named;
+  - the item's currency must match the store's, else 422 (as B5);
+  - a publish writes all of a store's rows or none.
+- **Preview:** `GET /admin/catalog/publish/preview?locationId=` lists what would be added, changed (with old and new price) and turned off, plus a `catalogVersion`. `POST /admin/catalog/publish` `{locationIds, catalogVersion}` publishes; if the catalog changed since the preview, 412.
+  - This needs a merchant `catalog_version` bumped on every catalog change (closes the B5 low "price changes don't bump the version").
+- **Devices find out:** after a publish, the store's menu version goes up and the existing availability stream (SSE) sends a `MENU_CHANGED` event, so the POS, KDS and QR reload the menu. A device that is offline reloads when it reconnects.
+- **Data (`V17`):**
+  - `catalog_publication(catalog_kind ('ITEM','GROUP','OPTION'), catalog_id, location_id, store_row_id)`, pk `(catalog_kind, catalog_id, location_id)`: which store row each catalog row became;
+  - `publish_run(id, merchant_id, location_id, catalog_version, actor, published_at, added, changed, deactivated)`;
+  - `merchant.catalog_version bigint`, `location.menu_version bigint`;
+  - same-merchant triggers, as in V15 and V16.
+- **Audit:** one `CATALOG_PUBLISHED` per store, with the counts and the `publish_run` id.
+- **Tests:**
+  - `CatalogPublishIT.publishCreatesStoreRowsWithResolvedPrices`, `.republishUpdatesInPlaceAndKeepsOrderHistory`
+  - `.archivedOrUncoveredItemIsDeactivatedNotDeleted`, `.storeOnlyFieldsSurvivePublish` (station, visibility, 86)
+  - `.previewMatchesPublish`, `.staleCatalogVersionIs412`, `.needsMenuPublishAtEachStore` (GM 403), `.foreignLocationIs404`
+  - `.lineThatCouldGoBelowZeroBlocksPublish`, `.publishIsAllOrNothingPerStore`, `.publishSendsMenuChanged`
+  - `.openOrderKeepsSnapshotPrice`, `.everyPublishWritesOneAuditEventPerStore`
+
+Open questions for the owner:
+1. Can a GM publish their own store? (Draft: no; GMs lack `MENU_PUBLISH`, and the owner can grant a custom role.)
+2. Bring each store's existing hand-made menu into the catalog? (Draft: not in B7; a one-time import tool can come later.)
+3. Scheduled publishes ("Monday 6 am")? (Draft: not in B7; publish by hand now, schedules later.)

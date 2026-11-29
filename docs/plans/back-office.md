@@ -369,7 +369,7 @@ Open questions for the owner:
 
 ---
 
-## 12. B6 group modifier groups and options (DRAFT, not approved)
+## 12. B6 group modifier groups and options (approved 2026-11-29 with the drafted defaults: a GM may add their own store's groups, priced options need PRICE_EDIT; no price levels for modifiers; nested modifiers later)
 
 Why: today `modifier_group` and `modifier_option` belong to one location (V1), so "Burger temp" or "Add cheese" is rebuilt at every store. B6 adds them to the catalog, like B5 did for items, so one group can be linked to many catalog items and priced per store. Publishing into the per-location tables the POS reads is B7, so B6 changes nothing the POS, KDS or QR see.
 

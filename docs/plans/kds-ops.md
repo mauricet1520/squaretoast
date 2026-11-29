@@ -424,7 +424,51 @@ each course's ticket separately (now one batch for the order); a held-only row r
 separator was read aloud (now plain text). Checked: commit-time events go out after the existing `order` and
 availability events and only after the transaction commits, so existing stream tests keep their first event.
 4. Known gap (not new): a voided order sends no `course` event, so its courses stay on open screens until the next
-   board fetch.
+   board fetch. Checked 2026-11-28: nothing in the backend sets an order to VOID yet (no endpoint, no sync
+   mutation), so there is nothing to fix today. Whoever builds order void must publish a `course` event per course
+   of the order in the same transaction (`KdsTickets.forOrder`, as commit does) and add a stream test.
+
+### 10.7 K6 — bump bar and large-screen layouts (detailed draft, pending approval)
+
+What exists: tickets are buttons only (`Bump`, `Recall`, `Served`, station bump); no keyboard handling, one grid
+layout, no density setting. Settings come from the location (`KdsSettings`, K1 timers), nothing per device.
+
+Split in two so each half is small:
+
+**K6a — keyboard / bump bar (web only, no migration).**
+1. Pure `keys.ts`: `keyAction(key, state) → {select n | bump | recall | serve | page ±1 | none}` plus
+   `nextState`. Default map: `1`–`9` select the nth visible ticket, `Enter`/`Space` bump the selected one (station bump
+   when the screen has a station, else course bump), `R` recall the last thing this screen bumped, `S` served (expo
+   only), `←`/`→` page, `Home` first page. USB bump bars are HID keyboards that send these keys out of the box, so no
+   driver. The map is data, so a later setting can remap it.
+2. Selection is by course id, not position: when an event adds or removes a ticket, the same ticket stays selected;
+   if it leaves the board, the selection moves to the ticket now at that position (never lost, never jumps to 1).
+3. Recall uses a per-screen stack of the last 10 bumps (course id + station), so R undoes in order, like Toast.
+4. Keys are ignored while focus is in a form field (station picker, pairing code) so typing still works.
+5. Visible focus ring on the selected ticket (3 px, high contrast, not colour alone: also a "▶" marker and
+   `aria-current`).
+
+RED (`keys.test.ts`): each default key; select survives an insert before it and a removal of itself; bump with and
+without a station; R twice recalls two bumps in reverse order; R on an empty stack does nothing; keys inside an input
+are ignored; paging clamps at both ends.
+
+**K6b — layouts, density, per-device settings (backend + web, one Flyway migration).**
+1. `kds_device_settings(device_id pk → device, layout 'GRID'|'RAIL', density 'S'|'M'|'L', high_contrast bool,
+   version)`; `GET/PUT /api/v1/kds/settings` scoped to the calling device, optimistic `version`. Server-stored so a
+   swapped tablet keeps its look after re-pairing to the same device record.
+2. `grid`: CSS grid auto-fill, min column width by density. `rail`: horizontal fixed-height columns; a ticket taller
+   than a column continues in the next one with a "cont." header (pure `splitTicket(lines, rowsPerColumn)`).
+3. 64 px minimum touch targets at every density; high-contrast theme as a token set (AA 7:1 for text on tickets).
+4. Checked at 1080p and 4K in the browser pane.
+
+RED: `SettingsIT` (default when none, round trip, another device's settings untouched, stale version → 409, a
+revoked device → 401); `layout.test.ts` (`splitTicket` keeps allergen row and note with the first part, never splits
+one line's modifiers across columns, empty ticket).
+
+Open questions for the user: 1) is R = "recall last bump" right, or should R recall the selected ready ticket?
+2) Is a server-stored per-device setting worth a migration now, or keep K6b in browser storage for a first cut?
+
+### 10.6 (continued) K5 test lists and audit notes
 
 **RED tests (K5b)** — `KdsIT`: held list on the board (order, state, lines, location scoping), fire moves a course out
 of it, a void empties it, a new order's held course reaches the stream. `GuestQrIT`: a guest order is not held work

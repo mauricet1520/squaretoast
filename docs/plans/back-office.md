@@ -460,3 +460,16 @@ Open questions for the owner:
 1. Can a GM publish their own store? (Draft: no; GMs lack `MENU_PUBLISH`, and the owner can grant a custom role.)
 2. Bring each store's existing hand-made menu into the catalog? (Draft: not in B7; a one-time import tool can come later.)
 3. Scheduled publishes ("Monday 6 am")? (Draft: not in B7; publish by hand now, schedules later.)
+
+### B7 as built (audit 2026-11-29)
+- Every live catalog group that covers a store is published there, even before an item uses it; links are made only for published items.
+- `merchant.catalog_version` is bumped by DB triggers on every catalog, price-level, group-membership and store-currency change. Publish locks the merchant row, so the catalog stays still while it is copied.
+- A publish with nothing to change still writes its `publish_run` and audit event, but keeps the menu version and sends no `menu` event. Only rows that differ are rewritten.
+- A publication whose store row was removed by hand is forgotten and the row is made again.
+- The public stream now carries `menu` events (only the new menu version), next to `availability`.
+- The audit found no CLAUDE.md break and nothing high. Fixed: no-op publishes, missing store rows, the store-currency bump, a group with fewer options than its minimum (422), and a location guard on option updates.
+- Open (low), for later:
+  - the below-zero check ignores hand-made groups still linked to a catalog item at the store;
+  - publishing turns back on a catalog item the store switched off by hand (stores should use 86 or visibility instead);
+  - the POS, KDS and QR clients don't yet reload on the `menu` event (client work);
+  - the order snapshot test is folded into `republishUpdatesInPlaceAndKeepsOrderHistory`.

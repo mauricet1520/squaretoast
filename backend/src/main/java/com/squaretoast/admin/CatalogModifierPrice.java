@@ -44,6 +44,9 @@ final class CatalogModifierPrice {
     static long cheapest(long itemCents, List<Choice> choices) {
         List<Long> picked = new java.util.ArrayList<>();
         for (Choice c : choices) {
+            if (c.deltaCents().size() < c.min()) {
+                throw new IllegalArgumentException("a group needs more choices than it offers");
+            }
             List<Long> sorted = c.deltaCents().stream().sorted().toList();
             for (int i = 0; i < sorted.size() && i < c.max(); i++) {
                 long d = sorted.get(i);

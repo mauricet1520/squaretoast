@@ -90,8 +90,9 @@ create trigger catalog_price_level_price_bump after insert or update or delete o
     for each row execute function bump_catalog_version();
 create trigger price_level_bump after insert or update or delete on price_level
     for each row execute function bump_catalog_version();
-create trigger location_price_level_bump after update of price_level_id on location
-    for each row when (old.price_level_id is distinct from new.price_level_id) execute function bump_catalog_version();
+create trigger location_price_level_bump after update of price_level_id, currency on location
+    for each row when (old.price_level_id is distinct from new.price_level_id or old.currency is distinct from new.currency)
+    execute function bump_catalog_version();
 create trigger location_group_bump after insert or update or delete on location_group
     for each row execute function bump_catalog_version();
 create trigger location_group_member_bump after insert or update or delete on location_group_member

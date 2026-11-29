@@ -60,8 +60,8 @@ class CatalogPublishController {
     /** What one store would get, and how that differs from what it has. */
     private record Plan(UUID location, List<PubItem> items, List<PubGroup> groups, List<PubOption> options,
                         Map<UUID, Map<UUID, Integer>> links, Map<String, UUID> mapped, List<UUID> itemsOff,
-                        List<UUID> optionsOff, List<UUID> groupsOff, List<Change> changes, int added, int changed,
-                        int deactivated) {}
+                        List<UUID> optionsOff, List<UUID> groupsOff, Set<UUID> touched, List<UUID> stale,
+                        List<Change> changes, int added, int changed, int deactivated) {}
 
     private static final String ITEM = "ITEM";
     private static final String GROUP = "GROUP";
@@ -274,6 +274,19 @@ class CatalogPublishController {
                     return n;
                 }).list();
 
+        // A publication whose store row is gone (removed by hand) is forgotten, and the row is made again.
+        List<UUID> stale = new ArrayList<>();
+        mapped.entrySet().removeIf(e -> {
+            UUID row = e.getValue();
+            boolean exists = e.getKey().startsWith(ITEM + ":") ? storeItems.containsKey(row)
+                    : e.getKey().startsWith(GROUP + ":") ? storeGroups.containsKey(row) : storeOptions.containsKey(row);
+            if (!exists) {
+                stale.add(row);
+            }
+            return !exists;
+        });
+
+        Set<UUID> touched = new HashSet<>(); // catalog ids added or changed: only these rows are written
         List<Change> changes = new ArrayList<>();
         int added = 0;
         int changed = 0;
@@ -282,6 +295,7 @@ class CatalogPublishController {
             StoreItem s = storeId == null ? null : storeItems.get(storeId);
             if (storeId == null || s == null) {
                 added++;
+                touched.add(i.id());
                 changes.add(new Change(ITEM, i.id(), i.name(), "ADDED", null, i.priceCents()));
                 continue;
             }
@@ -290,6 +304,7 @@ class CatalogPublishController {
                     || !s.active() || !storeLinks.getOrDefault(storeId, Map.of()).equals(links.get(i.id()));
             if (differs) {
                 changed++;
+                touched.add(i.id());
                 changes.add(new Change(ITEM, i.id(), i.name(), "CHANGED", s.priceCents(), i.priceCents()));
             }
         }
@@ -298,9 +313,11 @@ class CatalogPublishController {
             StoreGroup s = storeId == null ? null : storeGroups.get(storeId);
             if (storeId == null || s == null) {
                 added++;
+                touched.add(g.id());
                 changes.add(new Change(GROUP, g.id(), g.name(), "ADDED", null, null));
             } else if (!s.name().equals(g.name()) || s.min() != g.min() || s.max() != g.max()) {
                 changed++;
+                touched.add(g.id());
                 changes.add(new Change(GROUP, g.id(), g.name(), "CHANGED", null, null));
             }
         }
@@ -309,9 +326,11 @@ class CatalogPublishController {
             StoreOption s = storeId == null ? null : storeOptions.get(storeId);
             if (storeId == null || s == null) {
                 added++;
+                touched.add(o.id());
                 changes.add(new Change(OPTION, o.id(), o.name(), "ADDED", null, o.delta()));
             } else if (!s.name().equals(o.name()) || s.delta() != o.delta() || !s.active()) {
                 changed++;
+                touched.add(o.id());
                 changes.add(new Change(OPTION, o.id(), o.name(), "CHANGED", s.delta(), o.delta()));
             }
         }
@@ -346,8 +365,8 @@ class CatalogPublishController {
             }
         }
         int deactivated = itemsOff.size() + optionsOff.size() + groupsOff.size();
-        return new Plan(location, items, groups, options, links, mapped, itemsOff, optionsOff, groupsOff, changes,
-                added, changed, deactivated);
+        return new Plan(location, items, groups, options, links, mapped, itemsOff, optionsOff, groupsOff, touched, stale,
+                changes, added, changed, deactivated);
     }
 
     // --- writing ---
@@ -355,8 +374,14 @@ class CatalogPublishController {
     private Run apply(AdminPrincipal admin, Plan p, long catalogVersion) {
         UUID location = p.location();
         Map<String, UUID> mapped = new HashMap<>(p.mapped());
+        for (UUID row : p.stale()) {
+            db.sql("delete from catalog_publication where location_id = ? and store_row_id = ?").params(location, row).update();
+        }
 
         for (PubGroup g : p.groups()) {
+            if (!p.touched().contains(g.id())) {
+                continue;
+            }
             UUID storeId = mapped.get(key(GROUP, g.id()));
             if (storeId == null) {
                 storeId = UUID.randomUUID();
@@ -369,6 +394,9 @@ class CatalogPublishController {
             }
         }
         for (PubOption o : p.options()) {
+            if (!p.touched().contains(o.id())) {
+                continue;
+            }
             UUID storeId = mapped.get(key(OPTION, o.id()));
             if (storeId == null) {
                 storeId = UUID.randomUUID();
@@ -376,11 +404,15 @@ class CatalogPublishController {
                         .params(storeId, Objects.requireNonNull(mapped.get(key(GROUP, o.groupId()))), o.name(), o.delta()).update();
                 remember(OPTION, o.id(), location, storeId, mapped);
             } else {
-                db.sql("update modifier_option set name = ?, price_delta_cents = ?, active = true where id = ?")
-                        .params(o.name(), o.delta(), storeId).update();
+                db.sql("update modifier_option set name = ?, price_delta_cents = ?, active = true where id = ? "
+                        + "and modifier_group_id in (select id from modifier_group where location_id = ?)")
+                        .params(o.name(), o.delta(), storeId, location).update();
             }
         }
         for (PubItem i : p.items()) {
+            if (!p.touched().contains(i.id())) {
+                continue;
+            }
             UUID storeId = mapped.get(key(ITEM, i.id()));
             if (storeId == null) {
                 storeId = UUID.randomUUID();
@@ -416,9 +448,15 @@ class CatalogPublishController {
             db.sql("delete from menu_item_modifier_group where modifier_group_id = ?").params(storeGroup).update();
         }
 
-        long menuVersion = db.sql("update location set menu_version = menu_version + 1 where id = ? returning menu_version")
-                .params(location).query(Long.class).single();
-        realtime.publish(location, Topics.MENU, () -> new MenuChanged(menuVersion));
+        long menuVersion;
+        if (p.added() + p.changed() + p.deactivated() == 0) {
+            // Nothing changed: devices need not reload.
+            menuVersion = db.sql("select menu_version from location where id = ?").params(location).query(Long.class).single();
+        } else {
+            menuVersion = db.sql("update location set menu_version = menu_version + 1 where id = ? returning menu_version")
+                    .params(location).query(Long.class).single();
+            realtime.publish(location, Topics.MENU, () -> new MenuChanged(menuVersion));
+        }
         UUID runId = UUID.randomUUID();
         db.sql("""
                 insert into publish_run(id, merchant_id, location_id, catalog_version, actor_user_id, added, changed, deactivated)

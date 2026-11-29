@@ -61,6 +61,41 @@ public final class MenuFixture {
         return id;
     }
 
+    // ---------------------------------------------------------------- Slice B8: store menus, hours, channels
+
+    /** A store menu at {@code location} on the given channels ("POS", "QR"), with no hours (always open). */
+    public UUID storeMenu(UUID location, String name, String... channels) {
+        UUID id = UUID.randomUUID();
+        exec("insert into menu(id, location_id, name) values (?, ?, ?)", id, location, name);
+        for (String c : channels) {
+            exec("insert into menu_channel(menu_id, channel) values (?, ?)", id, c);
+        }
+        return id;
+    }
+
+    /** One opening window; {@code dowMask} bit 0 is Monday. */
+    public void menuHours(UUID menu, int dowMask, String startLocal, String endLocal) {
+        exec("insert into menu_hours(menu_id, dow_mask, start_local, end_local) values (?, ?, ?::time, ?::time)",
+                menu, dowMask, startLocal, endLocal);
+    }
+
+    public UUID menuSection(UUID menu, String name, int sort, UUID... items) {
+        UUID id = UUID.randomUUID();
+        exec("insert into menu_section(id, menu_id, name, sort) values (?, ?, ?, ?)", id, menu, name, sort);
+        for (int i = 0; i < items.length; i++) {
+            exec("insert into menu_section_item(section_id, menu_item_id, sort) values (?, ?, ?)", id, items[i], i);
+        }
+        return id;
+    }
+
+    public void setVisible(UUID menuItem, boolean pos, boolean qr) {
+        exec("update menu_item set visible_pos = ?, visible_qr = ? where id = ?", pos, qr, menuItem);
+    }
+
+    public String timezone(UUID location) {
+        return queryOne("select timezone from location where id = ?", location, String.class);
+    }
+
     public UUID group(UUID location, String name, int min, int max) {
         UUID id = UUID.randomUUID();
         exec("insert into modifier_group(id, location_id, name, min_select, max_select) values (?, ?, ?, ?, ?)", id, location, name, min, max);

@@ -474,7 +474,7 @@ Open questions for the owner:
   - the POS, KDS and QR clients don't yet reload on the `menu` event (client work);
   - the order snapshot test is folded into `republishUpdatesInPlaceAndKeepsOrderHistory`.
 
-## 14. B8 menus, dayparts and channels (draft 2026-11-29, NOT approved)
+## 14. B8 menus, dayparts and channels (approved 2026-11-29 with the drafted defaults: overlap allowed, POS may ring closed items, no menu prices, renumber V12/V13 on kds-ops)
 
 Why: stores today have one flat list of items, with no sections ("Burgers", "Drinks") and no times. Toast and Square both let a group build menus once, show them only at set hours ("Lunch 11–3", "Happy hour") and only on chosen channels [T4][T6]. B8 adds that to the catalog, and B7's publish carries it to every store.
 

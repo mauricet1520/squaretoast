@@ -447,4 +447,117 @@ class CatalogPublishIT {
         assertThat(a.count("select count(*) from publish_run where merchant_id = ?", merchant)).isEqualTo(2);
         assertThat(a.count("select added from publish_run where location_id = ?", west)).isEqualTo(1);
     }
+
+    // --- Slice B8: menus ---
+
+    private UUID catalogMenu(String scopeKind, UUID scopeId, UUID... items) {
+        ObjectNode b = AdminFixture.JSON.createObjectNode().put("name", "Lunch")
+                .put("ownerScopeKind", scopeKind).put("ownerScopeId", scopeId.toString());
+        b.putArray("channels").add("POS").add("QR");
+        ObjectNode w = b.putArray("hours").addObject().put("start", "11:00").put("end", "15:00");
+        w.putArray("days").add("MON").add("TUE").add("WED").add("THU").add("FRI");
+        HttpResponse<String> r = a.call("POST", "/admin/catalog/menus", b.toString(), ownerSession);
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(201);
+        UUID menu = id(r);
+        ObjectNode sections = AdminFixture.JSON.createObjectNode();
+        ArrayNode ids = sections.putArray("sections").addObject().put("name", "Mains").putArray("itemIds");
+        for (UUID i : items) {
+            ids.add(i.toString());
+        }
+        assertThat(a.callIfMatch("PUT", "/admin/catalog/menus/" + menu + "/sections", sections.toString(), ownerSession,
+                menuTag(menu)).statusCode()).isEqualTo(200);
+        return menu;
+    }
+
+    private String menuTag(UUID menu) {
+        return a.call("GET", "/admin/catalog/menus/" + menu, null, ownerSession).headers().firstValue("ETag").orElseThrow();
+    }
+
+    private java.util.List<UUID> sectionItems(UUID storeMenu) {
+        return db.sql("""
+                select si.menu_item_id from menu_section s join menu_section_item si on si.section_id = s.id
+                where s.menu_id = ? order by s.sort, si.sort""").params(storeMenu).query(UUID.class).list();
+    }
+
+    @Test
+    void publishCopiesMenusAndTurnsOffArchivedOnes() {
+        UUID burger = item("MERCHANT", merchant, 1299);
+        UUID lunch = catalogMenu("MERCHANT", merchant, burger);
+
+        JsonNode preview = json(preview(ownerSession, east));
+        boolean listed = false;
+        for (JsonNode c : preview.get("changes")) {
+            listed |= c.get("kind").asString().equals("MENU") && c.get("change").asString().equals("ADDED");
+        }
+        assertThat(listed).as("preview lists the new menu").isTrue();
+        assertThat(publishNow(east).get("runs").get(0).get("added").asInt()).as("item and menu").isEqualTo(2);
+
+        UUID eastLunch = storeRow("MENU", lunch, east);
+        assertThat(active("menu", eastLunch)).isTrue();
+        assertThat(db.sql("select name || '|' || location_id from menu where id = ?").params(eastLunch).query(String.class).single())
+                .isEqualTo("Lunch|" + east);
+        assertThat(db.sql("select channel from menu_channel where menu_id = ? order by channel").params(eastLunch)
+                .query(String.class).list()).containsExactly("POS", "QR");
+        assertThat(db.sql("select dow_mask || '|' || start_local || '|' || end_local from menu_hours where menu_id = ?")
+                .params(eastLunch).query(String.class).list()).containsExactly("31|11:00:00|15:00:00");
+        assertThat(sectionItems(eastLunch)).containsExactly(storeRow("ITEM", burger, east));
+        assertThat(m.menu(east).get("menus").get(0).get("id").asString()).isEqualTo(eastLunch.toString());
+
+        long menuVersion = a.count("select menu_version from location where id = ?", east);
+        JsonNode again = publishNow(east).get("runs").get(0);
+        assertThat(again.get("changed").asInt() + again.get("added").asInt()).as("nothing to do").isZero();
+        assertThat(a.count("select menu_version from location where id = ?", east)).isEqualTo(menuVersion);
+
+        assertThat(a.callIfMatch("PATCH", "/admin/catalog/menus/" + lunch, "{\"name\":\"Brunch\"}", ownerSession, menuTag(lunch))
+                .statusCode()).isEqualTo(200);
+        assertThat(publishNow(east).get("runs").get(0).get("changed").asInt()).isEqualTo(1);
+        assertThat(storeRow("MENU", lunch, east)).as("updated in place").isEqualTo(eastLunch);
+        assertThat(db.sql("select name from menu where id = ?").params(eastLunch).query(String.class).single()).isEqualTo("Brunch");
+
+        assertThat(a.call("POST", "/admin/catalog/menus/" + lunch + "/archive", null, ownerSession).statusCode()).isEqualTo(204);
+        assertThat(publishNow(east).get("runs").get(0).get("deactivated").asInt()).isEqualTo(1);
+        assertThat(active("menu", eastLunch)).as("turned off, not deleted").isFalse();
+        assertThat(m.menu(east).get("menus")).isEmpty();
+    }
+
+    @Test
+    void sectionSkipsItemsNotAtTheStore() {
+        UUID burger = item("MERCHANT", merchant, 1299);
+        UUID fries = item("MERCHANT", merchant, 399);
+        UUID lunch = catalogMenu("MERCHANT", merchant, burger, fries);
+        assertThat(a.call("POST", "/admin/catalog/items/" + fries + "/archive", null, ownerSession).statusCode()).isEqualTo(204);
+
+        publishNow(east);
+        assertThat(sectionItems(storeRow("MENU", lunch, east))).containsExactly(storeRow("ITEM", burger, east));
+
+        UUID coastLunch = catalogMenu("GROUP", coast, burger);
+        publishNow(north);
+        assertThat(a.count("select count(*) from catalog_publication where catalog_kind = 'MENU' and catalog_id = ?"
+                + " and location_id = ?", coastLunch, north)).as("north is not in the coast group").isZero();
+    }
+
+    @Test
+    void menuChangeBumpsCatalogVersion() {
+        UUID burger = item("MERCHANT", merchant, 1299);
+        long v0 = catalogVersion();
+        UUID lunch = catalogMenu("MERCHANT", merchant, burger);
+        long v1 = catalogVersion();
+        assertThat(v1).as("create and sections").isGreaterThan(v0);
+        assertThat(publish(ownerSession, v0, east).statusCode()).isEqualTo(412);
+
+        assertThat(a.callIfMatch("PATCH", "/admin/catalog/menus/" + lunch,
+                "{\"hours\":[{\"days\":[\"SAT\"],\"start\":\"10:00\",\"end\":\"14:00\"}]}", ownerSession, menuTag(lunch))
+                .statusCode()).isEqualTo(200);
+        long v2 = catalogVersion();
+        assertThat(v2).isGreaterThan(v1);
+        assertThat(a.callIfMatch("PATCH", "/admin/catalog/menus/" + lunch, "{\"channels\":[\"QR\"]}", ownerSession, menuTag(lunch))
+                .statusCode()).isEqualTo(200);
+        assertThat(catalogVersion()).isGreaterThan(v2);
+        publishNow(east);
+        UUID eastLunch = storeRow("MENU", lunch, east);
+        assertThat(db.sql("select channel from menu_channel where menu_id = ?").params(eastLunch).query(String.class).list())
+                .containsExactly("QR");
+        assertThat(db.sql("select dow_mask from menu_hours where menu_id = ?").params(eastLunch).query(Integer.class).list())
+                .containsExactly(1 << 5);
+    }
 }

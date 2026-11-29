@@ -1,0 +1,454 @@
+package com.squaretoast.admin;
+
+import com.squaretoast.realtime.RealtimePublisher;
+import com.squaretoast.realtime.Topics;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import org.jspecify.annotations.Nullable;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * Slice B7: publishing copies the catalog into each store's own menu rows ({@code menu_item}, {@code modifier_group},
+ * {@code modifier_option}, {@code menu_item_modifier_group}), which the POS, KDS and QR read. Rows are updated in place
+ * and turned off, never deleted, so past orders keep their ids; store-only fields (station, visibility, inventory, 86)
+ * are never touched, nor are hand-made store rows. A publish needs MENU_PUBLISH at every store, the catalog version
+ * from a preview (412 if it moved, 428 if missing), and writes all of its stores or none.
+ */
+@RestController
+class CatalogPublishController {
+
+    record PublishRequest(@Nullable List<UUID> locationIds, @Nullable Long catalogVersion) {}
+
+    record Change(String kind, UUID catalogId, String name, String change, @Nullable Long oldPriceCents,
+                  @Nullable Long newPriceCents) {}
+
+    record Preview(UUID locationId, long catalogVersion, int added, int changed, int deactivated, List<Change> changes) {}
+
+    record Run(UUID locationId, UUID runId, int added, int changed, int deactivated, long menuVersion) {}
+
+    record PublishResult(List<Run> runs) {}
+
+    record MenuChanged(long menuVersion) {}
+
+    private record PubItem(UUID id, String name, String taxCategory, String temp, int course, long priceCents) {}
+
+    private record PubGroup(UUID id, String name, int min, int max) {}
+
+    private record PubOption(UUID id, UUID groupId, String name, long delta) {}
+
+    private record StoreItem(String name, long priceCents, String taxCategory, int course, String temp, boolean active) {}
+
+    private record StoreGroup(String name, int min, int max) {}
+
+    private record StoreOption(String name, long delta, boolean active) {}
+
+    /** What one store would get, and how that differs from what it has. */
+    private record Plan(UUID location, List<PubItem> items, List<PubGroup> groups, List<PubOption> options,
+                        Map<UUID, Map<UUID, Integer>> links, Map<String, UUID> mapped, List<UUID> itemsOff,
+                        List<UUID> optionsOff, List<UUID> groupsOff, List<Change> changes, int added, int changed,
+                        int deactivated) {}
+
+    private static final String ITEM = "ITEM";
+    private static final String GROUP = "GROUP";
+    private static final String OPTION = "OPTION";
+
+    /** Live catalog rows (alias {@code x}) sold at a store: params merchant, location, location. */
+    private static final String COVERS = """
+            x.merchant_id = ? and x.archived_at is null and (x.owner_scope_kind = 'MERCHANT'
+              or (x.owner_scope_kind = 'LOCATION' and x.owner_scope_id = ?)
+              or (x.owner_scope_kind = 'GROUP' and x.owner_scope_id in (
+                    select gm.group_id from location_group_member gm join location_group lg on lg.id = gm.group_id
+                    where gm.location_id = ? and lg.archived_at is null)))""";
+
+    private final JdbcClient db;
+    private final AdminAccess access;
+    private final AuditLog audit;
+    private final RealtimePublisher realtime;
+
+    CatalogPublishController(JdbcClient db, AdminAccess access, AuditLog audit, RealtimePublisher realtime) {
+        this.db = db;
+        this.access = access;
+        this.audit = audit;
+        this.realtime = realtime;
+    }
+
+    @GetMapping(path = "/admin/catalog/publish/preview", version = "1")
+    @Transactional(readOnly = true)
+    Preview preview(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin, @RequestParam("locationId") UUID locationId) {
+        access.requireOwnScope(admin, ScopeKind.LOCATION, locationId);
+        requirePublish(admin, locationId);
+        long version = db.sql("select catalog_version from merchant where id = ?").params(admin.merchantId())
+                .query(Long.class).single();
+        Plan p = plan(admin.merchantId(), locationId);
+        return new Preview(locationId, version, p.added(), p.changed(), p.deactivated(), p.changes());
+    }
+
+    @PostMapping(path = "/admin/catalog/publish", version = "1")
+    @Transactional
+    PublishResult publish(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin, @RequestBody PublishRequest body) {
+        List<UUID> requested = body.locationIds();
+        if (requested == null || requested.isEmpty() || requested.size() > 500) {
+            throw AdminDenied.badRequest();
+        }
+        Set<UUID> locations = new LinkedHashSet<>(requested);
+        for (UUID l : locations) {
+            access.requireOwnScope(admin, ScopeKind.LOCATION, l); // every foreign id is 404 before any 403
+        }
+        for (UUID l : locations) {
+            requirePublish(admin, l);
+        }
+        Long expected = body.catalogVersion();
+        if (expected == null) {
+            throw AdminDenied.preconditionRequired();
+        }
+        // Catalog writes bump this row (V17 triggers), so holding it keeps the catalog still while we copy it.
+        long version = db.sql("select catalog_version from merchant where id = ? for update").params(admin.merchantId())
+                .query(Long.class).single();
+        if (version != expected) {
+            throw AdminDenied.preconditionFailed();
+        }
+        List<Plan> plans = new ArrayList<>();
+        for (UUID l : locations) {
+            plans.add(plan(admin.merchantId(), l)); // any 422 aborts the whole publish before a single write
+        }
+        List<Run> runs = new ArrayList<>();
+        for (Plan p : plans) {
+            runs.add(apply(admin, p, version));
+        }
+        return new PublishResult(runs);
+    }
+
+    // --- planning (read only) ---
+
+    private Plan plan(UUID merchant, UUID location) {
+        String currency = db.sql("select currency from location where id = ?").params(location).query(String.class).single();
+
+        List<PubItem> items = new ArrayList<>();
+        db.sql("""
+                select x.id, x.name, x.tax_category, x.temp, x.default_course, x.base_price_cents, x.currency,
+                       (select p.price_cents from location l
+                          join price_level pl on pl.id = l.price_level_id and pl.archived_at is null
+                          join catalog_price_level_price p on p.price_level_id = pl.id and p.item_id = x.id
+                        where l.id = ?) as level_cents,
+                       (select o.price_cents from catalog_price_override o where o.item_id = x.id and o.location_id = ?) as override_cents
+                from catalog_item x where""" + " " + COVERS + " order by x.id")
+                .params(location, location, merchant, location, location)
+                .query((rs, n) -> {
+                    CatalogPrice.Resolved r;
+                    try {
+                        r = CatalogPrice.resolve(rs.getString("currency"), currency, rs.getLong("base_price_cents"),
+                                rs.getObject("level_cents", Long.class), rs.getObject("override_cents", Long.class));
+                    } catch (IllegalArgumentException e) {
+                        throw AdminDenied.unprocessable(); // priced in another currency than the store
+                    }
+                    items.add(new PubItem(rs.getObject("id", UUID.class), rs.getString("name"), rs.getString("tax_category"),
+                            rs.getString("temp"), rs.getInt("default_course"), r.priceCents()));
+                    return n;
+                }).list();
+
+        List<PubGroup> groups = db.sql("select x.id, x.name, x.min_select, x.max_select from catalog_modifier_group x where "
+                        + COVERS + " order by x.id")
+                .params(merchant, location, location)
+                .query((rs, n) -> new PubGroup(rs.getObject("id", UUID.class), rs.getString("name"), rs.getInt("min_select"),
+                        rs.getInt("max_select")))
+                .list();
+        Map<UUID, PubGroup> groupsById = new HashMap<>();
+        groups.forEach(g -> groupsById.put(g.id(), g));
+
+        List<PubOption> options = new ArrayList<>();
+        db.sql("""
+                select o.id, o.group_id, o.name, o.price_delta_cents, o.currency,
+                       (select v.price_delta_cents from catalog_option_price_override v
+                        where v.option_id = o.id and v.location_id = ?) as override_cents
+                from catalog_modifier_option o join catalog_modifier_group x on x.id = o.group_id
+                where o.archived_at is null and""" + " " + COVERS + " order by o.sort, o.created_at, o.id")
+                .params(location, merchant, location, location)
+                .query((rs, n) -> {
+                    if (!currency.equals(rs.getString("currency"))) {
+                        throw AdminDenied.unprocessable();
+                    }
+                    options.add(new PubOption(rs.getObject("id", UUID.class), rs.getObject("group_id", UUID.class),
+                            rs.getString("name"), CatalogModifierPrice.delta(rs.getLong("price_delta_cents"),
+                                    rs.getObject("override_cents", Long.class))));
+                    return n;
+                }).list();
+
+        Set<UUID> itemIds = new HashSet<>();
+        items.forEach(i -> itemIds.add(i.id()));
+        Map<UUID, Map<UUID, Integer>> links = new LinkedHashMap<>();
+        items.forEach(i -> links.put(i.id(), new LinkedHashMap<>()));
+        db.sql("""
+                select l.item_id, l.group_id, l.sort from catalog_item_modifier_group l join catalog_item i on i.id = l.item_id
+                where i.merchant_id = ? order by l.sort, l.group_id""")
+                .params(merchant)
+                .query((rs, n) -> {
+                    UUID item = rs.getObject("item_id", UUID.class);
+                    UUID group = rs.getObject("group_id", UUID.class);
+                    if (itemIds.contains(item) && groupsById.containsKey(group)) {
+                        Objects.requireNonNull(links.get(item)).put(group, rs.getInt("sort"));
+                    }
+                    return n;
+                }).list();
+
+        // The cheapest line a guest could ring up must not be below zero.
+        Map<UUID, List<Long>> deltasByGroup = new HashMap<>();
+        options.forEach(o -> deltasByGroup.computeIfAbsent(o.groupId(), k -> new ArrayList<>()).add(o.delta()));
+        for (PubItem i : items) {
+            List<CatalogModifierPrice.Choice> choices = new ArrayList<>();
+            for (UUID g : Objects.requireNonNull(links.get(i.id())).keySet()) {
+                PubGroup pg = Objects.requireNonNull(groupsById.get(g));
+                choices.add(new CatalogModifierPrice.Choice(pg.min(), pg.max(), deltasByGroup.getOrDefault(g, List.of())));
+            }
+            try {
+                CatalogModifierPrice.cheapest(i.priceCents(), choices);
+            } catch (IllegalArgumentException | ArithmeticException e) {
+                throw AdminDenied.unprocessable();
+            }
+        }
+
+        // What the store has now.
+        Map<String, UUID> mapped = new HashMap<>();
+        Map<UUID, UUID> groupCatalogOf = new HashMap<>(); // store group -> catalog group
+        db.sql("select catalog_kind, catalog_id, store_row_id from catalog_publication where location_id = ?")
+                .params(location)
+                .query((rs, n) -> {
+                    String kind = rs.getString("catalog_kind");
+                    UUID catalogId = rs.getObject("catalog_id", UUID.class);
+                    UUID storeRow = rs.getObject("store_row_id", UUID.class);
+                    mapped.put(key(kind, catalogId), storeRow);
+                    if (GROUP.equals(kind)) {
+                        groupCatalogOf.put(storeRow, catalogId);
+                    }
+                    return n;
+                }).list();
+        Map<UUID, StoreItem> storeItems = new HashMap<>();
+        db.sql("select id, name, price_cents, tax_category, default_course, temp, active from menu_item where location_id = ?")
+                .params(location)
+                .query((rs, n) -> storeItems.put(rs.getObject("id", UUID.class), new StoreItem(rs.getString("name"),
+                        rs.getLong("price_cents"), rs.getString("tax_category"), rs.getInt("default_course"), rs.getString("temp"),
+                        rs.getBoolean("active"))))
+                .list();
+        Map<UUID, StoreGroup> storeGroups = new HashMap<>();
+        db.sql("select id, name, min_select, max_select from modifier_group where location_id = ?")
+                .params(location)
+                .query((rs, n) -> storeGroups.put(rs.getObject("id", UUID.class),
+                        new StoreGroup(rs.getString("name"), rs.getInt("min_select"), rs.getInt("max_select"))))
+                .list();
+        Map<UUID, StoreOption> storeOptions = new HashMap<>();
+        db.sql("""
+                select o.id, o.name, o.price_delta_cents, o.active from modifier_option o
+                join modifier_group g on g.id = o.modifier_group_id where g.location_id = ?""")
+                .params(location)
+                .query((rs, n) -> storeOptions.put(rs.getObject("id", UUID.class),
+                        new StoreOption(rs.getString("name"), rs.getLong("price_delta_cents"), rs.getBoolean("active"))))
+                .list();
+        Map<UUID, Map<UUID, Integer>> storeLinks = new HashMap<>(); // store item -> catalog group -> sort
+        Set<UUID> linkedStoreGroups = new HashSet<>();
+        db.sql("""
+                select l.menu_item_id, l.modifier_group_id, l.sort from menu_item_modifier_group l
+                join menu_item mi on mi.id = l.menu_item_id where mi.location_id = ?""")
+                .params(location)
+                .query((rs, n) -> {
+                    UUID storeGroup = rs.getObject("modifier_group_id", UUID.class);
+                    UUID catalogGroup = groupCatalogOf.get(storeGroup);
+                    if (catalogGroup != null) {
+                        linkedStoreGroups.add(storeGroup);
+                        storeLinks.computeIfAbsent(rs.getObject("menu_item_id", UUID.class), k -> new HashMap<>())
+                                .put(catalogGroup, rs.getInt("sort"));
+                    }
+                    return n;
+                }).list();
+
+        List<Change> changes = new ArrayList<>();
+        int added = 0;
+        int changed = 0;
+        for (PubItem i : items) {
+            UUID storeId = mapped.get(key(ITEM, i.id()));
+            StoreItem s = storeId == null ? null : storeItems.get(storeId);
+            if (storeId == null || s == null) {
+                added++;
+                changes.add(new Change(ITEM, i.id(), i.name(), "ADDED", null, i.priceCents()));
+                continue;
+            }
+            boolean differs = !s.name().equals(i.name()) || s.priceCents() != i.priceCents()
+                    || !s.taxCategory().equals(i.taxCategory()) || s.course() != i.course() || !s.temp().equals(i.temp())
+                    || !s.active() || !storeLinks.getOrDefault(storeId, Map.of()).equals(links.get(i.id()));
+            if (differs) {
+                changed++;
+                changes.add(new Change(ITEM, i.id(), i.name(), "CHANGED", s.priceCents(), i.priceCents()));
+            }
+        }
+        for (PubGroup g : groups) {
+            UUID storeId = mapped.get(key(GROUP, g.id()));
+            StoreGroup s = storeId == null ? null : storeGroups.get(storeId);
+            if (storeId == null || s == null) {
+                added++;
+                changes.add(new Change(GROUP, g.id(), g.name(), "ADDED", null, null));
+            } else if (!s.name().equals(g.name()) || s.min() != g.min() || s.max() != g.max()) {
+                changed++;
+                changes.add(new Change(GROUP, g.id(), g.name(), "CHANGED", null, null));
+            }
+        }
+        for (PubOption o : options) {
+            UUID storeId = mapped.get(key(OPTION, o.id()));
+            StoreOption s = storeId == null ? null : storeOptions.get(storeId);
+            if (storeId == null || s == null) {
+                added++;
+                changes.add(new Change(OPTION, o.id(), o.name(), "ADDED", null, o.delta()));
+            } else if (!s.name().equals(o.name()) || s.delta() != o.delta() || !s.active()) {
+                changed++;
+                changes.add(new Change(OPTION, o.id(), o.name(), "CHANGED", s.delta(), o.delta()));
+            }
+        }
+
+        Set<UUID> publishedItems = itemIds;
+        Set<UUID> publishedGroups = groupsById.keySet();
+        Set<UUID> publishedOptions = new HashSet<>();
+        options.forEach(o -> publishedOptions.add(o.id()));
+        List<UUID> itemsOff = new ArrayList<>();
+        List<UUID> optionsOff = new ArrayList<>();
+        List<UUID> groupsOff = new ArrayList<>();
+        for (Map.Entry<String, UUID> e : mapped.entrySet()) {
+            String kind = e.getKey().substring(0, e.getKey().indexOf(':'));
+            UUID catalogId = UUID.fromString(e.getKey().substring(e.getKey().indexOf(':') + 1));
+            UUID storeId = e.getValue();
+            if (ITEM.equals(kind) && !publishedItems.contains(catalogId)) {
+                StoreItem s = storeItems.get(storeId);
+                if (s != null && s.active()) {
+                    itemsOff.add(storeId);
+                    changes.add(new Change(ITEM, catalogId, s.name(), "DEACTIVATED", s.priceCents(), null));
+                }
+            } else if (OPTION.equals(kind) && !publishedOptions.contains(catalogId)) {
+                StoreOption s = storeOptions.get(storeId);
+                if (s != null && s.active()) {
+                    optionsOff.add(storeId);
+                    changes.add(new Change(OPTION, catalogId, s.name(), "DEACTIVATED", s.delta(), null));
+                }
+            } else if (GROUP.equals(kind) && !publishedGroups.contains(catalogId) && linkedStoreGroups.contains(storeId)) {
+                StoreGroup s = storeGroups.get(storeId);
+                groupsOff.add(storeId);
+                changes.add(new Change(GROUP, catalogId, s == null ? "" : s.name(), "DEACTIVATED", null, null));
+            }
+        }
+        int deactivated = itemsOff.size() + optionsOff.size() + groupsOff.size();
+        return new Plan(location, items, groups, options, links, mapped, itemsOff, optionsOff, groupsOff, changes,
+                added, changed, deactivated);
+    }
+
+    // --- writing ---
+
+    private Run apply(AdminPrincipal admin, Plan p, long catalogVersion) {
+        UUID location = p.location();
+        Map<String, UUID> mapped = new HashMap<>(p.mapped());
+
+        for (PubGroup g : p.groups()) {
+            UUID storeId = mapped.get(key(GROUP, g.id()));
+            if (storeId == null) {
+                storeId = UUID.randomUUID();
+                db.sql("insert into modifier_group(id, location_id, name, min_select, max_select) values (?, ?, ?, ?, ?)")
+                        .params(storeId, location, g.name(), g.min(), g.max()).update();
+                remember(GROUP, g.id(), location, storeId, mapped);
+            } else {
+                db.sql("update modifier_group set name = ?, min_select = ?, max_select = ? where id = ? and location_id = ?")
+                        .params(g.name(), g.min(), g.max(), storeId, location).update();
+            }
+        }
+        for (PubOption o : p.options()) {
+            UUID storeId = mapped.get(key(OPTION, o.id()));
+            if (storeId == null) {
+                storeId = UUID.randomUUID();
+                db.sql("insert into modifier_option(id, modifier_group_id, name, price_delta_cents, active) values (?, ?, ?, ?, true)")
+                        .params(storeId, Objects.requireNonNull(mapped.get(key(GROUP, o.groupId()))), o.name(), o.delta()).update();
+                remember(OPTION, o.id(), location, storeId, mapped);
+            } else {
+                db.sql("update modifier_option set name = ?, price_delta_cents = ?, active = true where id = ?")
+                        .params(o.name(), o.delta(), storeId).update();
+            }
+        }
+        for (PubItem i : p.items()) {
+            UUID storeId = mapped.get(key(ITEM, i.id()));
+            if (storeId == null) {
+                storeId = UUID.randomUUID();
+                db.sql("""
+                        insert into menu_item(id, location_id, name, price_cents, tax_category, default_course, temp, active)
+                        values (?, ?, ?, ?, ?, ?, ?, true)""")
+                        .params(storeId, location, i.name(), i.priceCents(), i.taxCategory(), i.course(), i.temp()).update();
+                remember(ITEM, i.id(), location, storeId, mapped);
+            } else {
+                // Only catalog fields: station, visibility and inventory links stay the store's own.
+                db.sql("""
+                        update menu_item set name = ?, price_cents = ?, tax_category = ?, default_course = ?, temp = ?,
+                                             active = true, version = version + 1 where id = ? and location_id = ?""")
+                        .params(i.name(), i.priceCents(), i.taxCategory(), i.course(), i.temp(), storeId, location).update();
+            }
+            // Re-link: drop this item's links to catalog-made groups, then add the wanted ones. Hand-made links stay.
+            db.sql("""
+                    delete from menu_item_modifier_group where menu_item_id = ? and modifier_group_id in (
+                        select store_row_id from catalog_publication where catalog_kind = 'GROUP' and location_id = ?)""")
+                    .params(storeId, location).update();
+            for (Map.Entry<UUID, Integer> link : Objects.requireNonNull(p.links().get(i.id())).entrySet()) {
+                db.sql("insert into menu_item_modifier_group(menu_item_id, modifier_group_id, sort) values (?, ?, ?)")
+                        .params(storeId, Objects.requireNonNull(mapped.get(key(GROUP, link.getKey()))), link.getValue()).update();
+            }
+        }
+        for (UUID storeItem : p.itemsOff()) {
+            db.sql("update menu_item set active = false, version = version + 1 where id = ?").params(storeItem).update();
+        }
+        for (UUID storeOption : p.optionsOff()) {
+            db.sql("update modifier_option set active = false where id = ?").params(storeOption).update();
+        }
+        for (UUID storeGroup : p.groupsOff()) {
+            db.sql("delete from menu_item_modifier_group where modifier_group_id = ?").params(storeGroup).update();
+        }
+
+        long menuVersion = db.sql("update location set menu_version = menu_version + 1 where id = ? returning menu_version")
+                .params(location).query(Long.class).single();
+        realtime.publish(location, Topics.MENU, () -> new MenuChanged(menuVersion));
+        UUID runId = UUID.randomUUID();
+        db.sql("""
+                insert into publish_run(id, merchant_id, location_id, catalog_version, actor_user_id, added, changed, deactivated)
+                values (?, ?, ?, ?, ?, ?, ?, ?)""")
+                .params(runId, admin.merchantId(), location, catalogVersion, admin.userId(), p.added(), p.changed(), p.deactivated())
+                .update();
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("catalogVersion", catalogVersion);
+        after.put("menuVersion", menuVersion);
+        after.put("added", p.added());
+        after.put("changed", p.changed());
+        after.put("deactivated", p.deactivated());
+        audit.record(new AuditLog.Entry(admin.merchantId(), location, AuditLog.Actor.user(admin.userId()), null,
+                "CATALOG_PUBLISHED", "publish_run", runId, null, after));
+        return new Run(location, runId, p.added(), p.changed(), p.deactivated(), menuVersion);
+    }
+
+    private void remember(String kind, UUID catalogId, UUID location, UUID storeId, Map<String, UUID> mapped) {
+        db.sql("insert into catalog_publication(catalog_kind, catalog_id, location_id, store_row_id) values (?, ?, ?, ?)")
+                .params(kind, catalogId, location, storeId).update();
+        mapped.put(key(kind, catalogId), storeId);
+    }
+
+    private void requirePublish(AdminPrincipal admin, UUID location) {
+        if (!access.at(admin, ScopeKind.LOCATION, location).contains(Permission.MENU_PUBLISH)) {
+            throw AdminDenied.forbidden();
+        }
+    }
+
+    private static String key(String kind, UUID catalogId) {
+        return kind + ":" + catalogId;
+    }
+}

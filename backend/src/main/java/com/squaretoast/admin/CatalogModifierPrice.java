@@ -35,4 +35,24 @@ final class CatalogModifierPrice {
         }
         return total;
     }
+
+    /** One linked group at a store: pick at least {@code min}, at most {@code max}, from these deltas. */
+    record Choice(int min, int max, List<Long> deltaCents) {}
+
+    /** Slice B7: the cheapest line a guest could build. Each group gives its {@code min} cheapest options, plus any
+     * further negative ones up to {@code max}. Throws {@link BelowZero} if that line is below zero. */
+    static long cheapest(long itemCents, List<Choice> choices) {
+        List<Long> picked = new java.util.ArrayList<>();
+        for (Choice c : choices) {
+            List<Long> sorted = c.deltaCents().stream().sorted().toList();
+            for (int i = 0; i < sorted.size() && i < c.max(); i++) {
+                long d = sorted.get(i);
+                if (i >= c.min() && d >= 0) {
+                    break;
+                }
+                picked.add(d);
+            }
+        }
+        return line(itemCents, picked);
+    }
 }

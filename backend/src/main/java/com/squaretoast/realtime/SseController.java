@@ -25,6 +25,6 @@ class SseController {
     @GetMapping(path = "/stream", version = "1", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     SseEmitter stream(@RequestParam UUID locationId,
                       @RequestHeader(name = "Last-Event-ID", required = false) @Nullable Long lastEventId) {
-        return broadcaster.subscribe(locationId, lastEventId, Topics.AVAILABILITY::equals);
+        return broadcaster.subscribe(locationId, lastEventId, t -> Topics.AVAILABILITY.equals(t) || Topics.MENU.equals(t));
     }
 }

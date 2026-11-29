@@ -2,6 +2,7 @@ package com.squaretoast.admin;
 
 import com.squaretoast.realtime.RealtimePublisher;
 import com.squaretoast.realtime.Topics;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -61,7 +62,20 @@ class CatalogPublishController {
     private record Plan(UUID location, List<PubItem> items, List<PubGroup> groups, List<PubOption> options,
                         Map<UUID, Map<UUID, Integer>> links, Map<String, UUID> mapped, List<UUID> itemsOff,
                         List<UUID> optionsOff, List<UUID> groupsOff, Set<UUID> touched, List<UUID> stale,
-                        List<Change> changes, int added, int changed, int deactivated) {}
+                        List<Change> changes, int added, int changed, int deactivated, MenuPlan menus) {}
+
+    /** Slice B8: one catalog menu as a store would get it. Sections hold catalog item ids, already limited to the
+     * items published at that store. */
+    private record PubMenu(UUID id, String name, List<String> channels, List<CatalogMenuController.Window> hours,
+                           List<PubSection> sections) {}
+
+    private record PubSection(String name, List<UUID> catalogItems) {}
+
+    /** Slice B8: menus to write, the store menus to turn off, and forgotten publications of removed store menus. */
+    private record MenuPlan(List<PubMenu> menus, Map<UUID, UUID> mapped, Set<UUID> touched, List<UUID> off, List<UUID> stale,
+                            List<Change> changes, int added, int changed) {}
+
+    private static final String MENU = "MENU";
 
     private static final String ITEM = "ITEM";
     private static final String GROUP = "GROUP";
@@ -224,7 +238,7 @@ class CatalogPublishController {
         // What the store has now.
         Map<String, UUID> mapped = new HashMap<>();
         Map<UUID, UUID> groupCatalogOf = new HashMap<>(); // store group -> catalog group
-        db.sql("select catalog_kind, catalog_id, store_row_id from catalog_publication where location_id = ?")
+        db.sql("select catalog_kind, catalog_id, store_row_id from catalog_publication where location_id = ? and catalog_kind <> 'MENU'")
                 .params(location)
                 .query((rs, n) -> {
                     String kind = rs.getString("catalog_kind");
@@ -364,9 +378,129 @@ class CatalogPublishController {
                 changes.add(new Change(GROUP, catalogId, s == null ? "" : s.name(), "DEACTIVATED", null, null));
             }
         }
-        int deactivated = itemsOff.size() + optionsOff.size() + groupsOff.size();
+        MenuPlan menus = menuPlan(merchant, location, itemIds, mapped);
+        changes.addAll(menus.changes());
+        int deactivated = itemsOff.size() + optionsOff.size() + groupsOff.size() + menus.off().size();
         return new Plan(location, items, groups, options, links, mapped, itemsOff, optionsOff, groupsOff, touched, stale,
-                changes, added, changed, deactivated);
+                changes, added + menus.added(), changed + menus.changed(), deactivated, menus);
+    }
+
+    /** Slice B8: live covering menus vs the store's copies. Children (channels, hours, sections) are compared whole. */
+    private MenuPlan menuPlan(UUID merchant, UUID location, Set<UUID> publishedItems, Map<String, UUID> mappedRows) {
+        record Head(UUID id, String name) {}
+        List<Head> heads = db.sql("select x.id, x.name from catalog_menu x where " + COVERS + " order by x.id")
+                .params(merchant, location, location)
+                .query((rs, n) -> new Head(rs.getObject("id", UUID.class), rs.getString("name"))).list();
+        List<PubMenu> menus = new ArrayList<>();
+        for (Head h : heads) {
+            List<String> channels = db.sql("select channel from catalog_menu_channel where menu_id = ? order by channel")
+                    .params(h.id()).query(String.class).list();
+            List<PubSection> sections = sections(h.id(), true).stream()
+                    .map(s -> new PubSection(s.name(), s.catalogItems().stream().filter(publishedItems::contains).toList()))
+                    .toList();
+            menus.add(new PubMenu(h.id(), h.name(), channels, windows("catalog_menu_hours", h.id()), sections));
+        }
+
+        Map<UUID, UUID> catalogItemOf = new HashMap<>(); // store item -> catalog item
+        mappedRows.forEach((k, v) -> {
+            if (k.startsWith(ITEM + ":")) {
+                catalogItemOf.put(v, UUID.fromString(k.substring(ITEM.length() + 1)));
+            }
+        });
+        Map<UUID, UUID> mapped = new HashMap<>(); // catalog menu -> store menu
+        List<UUID> stale = new ArrayList<>();
+        db.sql("""
+                select p.catalog_id, p.store_row_id, m.id is not null as present from catalog_publication p
+                left join menu m on m.id = p.store_row_id where p.location_id = ? and p.catalog_kind = 'MENU'""")
+                .params(location).query((rs, n) -> {
+                    UUID row = rs.getObject("store_row_id", UUID.class);
+                    if (rs.getBoolean("present")) {
+                        mapped.put(rs.getObject("catalog_id", UUID.class), row);
+                    } else {
+                        stale.add(row);
+                    }
+                    return n;
+                }).list();
+
+        Set<UUID> touched = new HashSet<>();
+        List<Change> changes = new ArrayList<>();
+        int added = 0;
+        int changed = 0;
+        Set<UUID> wanted = new HashSet<>();
+        for (PubMenu m : menus) {
+            wanted.add(m.id());
+            UUID storeId = mapped.get(m.id());
+            if (storeId == null) {
+                added++;
+                touched.add(m.id());
+                changes.add(new Change(MENU, m.id(), m.name(), "ADDED", null, null));
+                continue;
+            }
+            StoreMenu s = storeMenu(storeId);
+            List<PubSection> storeSections = sections(storeId, false).stream()
+                    .map(x -> new PubSection(x.name(), x.catalogItems().stream().map(i -> catalogItemOf.getOrDefault(i, i)).toList()))
+                    .toList();
+            boolean differs = !s.active() || !s.name().equals(m.name())
+                    || !db.sql("select channel from menu_channel where menu_id = ? order by channel").params(storeId)
+                            .query(String.class).list().equals(m.channels())
+                    || !windows("menu_hours", storeId).equals(m.hours()) || !storeSections.equals(m.sections());
+            if (differs) {
+                changed++;
+                touched.add(m.id());
+                changes.add(new Change(MENU, m.id(), m.name(), "CHANGED", null, null));
+            }
+        }
+        List<UUID> off = new ArrayList<>();
+        for (Map.Entry<UUID, UUID> e : mapped.entrySet()) {
+            StoreMenu s = storeMenu(e.getValue());
+            if (!wanted.contains(e.getKey()) && s.active()) {
+                off.add(e.getValue());
+                changes.add(new Change(MENU, e.getKey(), s.name(), "DEACTIVATED", null, null));
+            }
+        }
+        return new MenuPlan(menus, mapped, touched, off, stale, changes, added, changed);
+    }
+
+    private record StoreMenu(String name, boolean active) {}
+
+    private StoreMenu storeMenu(UUID id) {
+        return db.sql("select name, active from menu where id = ?").params(id)
+                .query((rs, n) -> new StoreMenu(rs.getString("name"), rs.getBoolean("active"))).single();
+    }
+
+    private List<CatalogMenuController.Window> windows(String table, UUID menu) {
+        return db.sql("select dow_mask, start_local, end_local from " + table
+                        + " where menu_id = ? order by start_local, dow_mask, end_local")
+                .params(menu).query((rs, n) -> new CatalogMenuController.Window(rs.getInt("dow_mask"),
+                        rs.getObject("start_local", LocalTime.class), rs.getObject("end_local", LocalTime.class)))
+                .list();
+    }
+
+    /** A menu's sections in order, each with its item ids in order (catalog ids on the catalog side, store ids on the
+     * store side). */
+    private List<PubSection> sections(UUID menu, boolean catalog) {
+        String sql = catalog
+                ? """
+                  select s.id, s.name, si.item_id as item from catalog_menu_section s
+                  left join catalog_menu_section_item si on si.section_id = s.id where s.menu_id = ? order by s.sort, s.id, si.sort"""
+                : """
+                  select s.id, s.name, si.menu_item_id as item from menu_section s
+                  left join menu_section_item si on si.section_id = s.id where s.menu_id = ? order by s.sort, s.id, si.sort""";
+        Map<UUID, String> names = new LinkedHashMap<>();
+        Map<UUID, List<UUID>> items = new LinkedHashMap<>();
+        db.sql(sql).params(menu).query((rs, n) -> {
+            UUID section = rs.getObject("id", UUID.class);
+            names.put(section, rs.getString("name"));
+            List<UUID> list = items.computeIfAbsent(section, k -> new ArrayList<>());
+            UUID item = rs.getObject("item", UUID.class);
+            if (item != null) {
+                list.add(item);
+            }
+            return n;
+        }).list();
+        List<PubSection> out = new ArrayList<>();
+        names.forEach((id, name) -> out.add(new PubSection(name, List.copyOf(items.getOrDefault(id, List.of())))));
+        return out;
     }
 
     // --- writing ---
@@ -447,6 +581,7 @@ class CatalogPublishController {
         for (UUID storeGroup : p.groupsOff()) {
             db.sql("delete from menu_item_modifier_group where modifier_group_id = ?").params(storeGroup).update();
         }
+        applyMenus(p.menus(), location, mapped);
 
         long menuVersion;
         if (p.added() + p.changed() + p.deactivated() == 0) {
@@ -472,6 +607,53 @@ class CatalogPublishController {
         audit.record(new AuditLog.Entry(admin.merchantId(), location, AuditLog.Actor.user(admin.userId()), null,
                 "CATALOG_PUBLISHED", "publish_run", runId, null, after));
         return new Run(location, runId, p.added(), p.changed(), p.deactivated(), menuVersion);
+    }
+
+    /** Slice B8: menus are updated in place and turned off, never deleted; their children are replaced whole. */
+    private void applyMenus(MenuPlan p, UUID location, Map<String, UUID> mapped) {
+        for (UUID row : p.stale()) {
+            db.sql("delete from catalog_publication where location_id = ? and store_row_id = ?").params(location, row).update();
+        }
+        for (PubMenu m : p.menus()) {
+            if (!p.touched().contains(m.id())) {
+                continue;
+            }
+            UUID storeId = p.mapped().get(m.id());
+            if (storeId == null) {
+                storeId = UUID.randomUUID();
+                db.sql("insert into menu(id, location_id, name, active) values (?, ?, ?, true)").params(storeId, location, m.name())
+                        .update();
+                remember(MENU, m.id(), location, storeId, mapped);
+            } else {
+                db.sql("update menu set name = ?, active = true where id = ? and location_id = ?").params(m.name(), storeId, location)
+                        .update();
+                db.sql("delete from menu_section_item where section_id in (select id from menu_section where menu_id = ?)")
+                        .params(storeId).update();
+                db.sql("delete from menu_section where menu_id = ?").params(storeId).update();
+                db.sql("delete from menu_hours where menu_id = ?").params(storeId).update();
+                db.sql("delete from menu_channel where menu_id = ?").params(storeId).update();
+            }
+            for (String c : m.channels()) {
+                db.sql("insert into menu_channel(menu_id, channel) values (?, ?)").params(storeId, c).update();
+            }
+            for (CatalogMenuController.Window w : m.hours()) {
+                db.sql("insert into menu_hours(menu_id, dow_mask, start_local, end_local) values (?, ?, ?, ?)")
+                        .params(storeId, w.mask(), w.start(), w.end()).update();
+            }
+            for (int i = 0; i < m.sections().size(); i++) {
+                PubSection sec = m.sections().get(i);
+                UUID section = UUID.randomUUID();
+                db.sql("insert into menu_section(id, menu_id, name, sort) values (?, ?, ?, ?)").params(section, storeId, sec.name(), i)
+                        .update();
+                for (int j = 0; j < sec.catalogItems().size(); j++) {
+                    db.sql("insert into menu_section_item(section_id, menu_item_id, sort) values (?, ?, ?)")
+                            .params(section, Objects.requireNonNull(mapped.get(key(ITEM, sec.catalogItems().get(j)))), j).update();
+                }
+            }
+        }
+        for (UUID storeMenu : p.off()) {
+            db.sql("update menu set active = false where id = ? and location_id = ?").params(storeMenu, location).update();
+        }
     }
 
     private void remember(String kind, UUID catalogId, UUID location, UUID storeId, Map<String, UUID> mapped) {

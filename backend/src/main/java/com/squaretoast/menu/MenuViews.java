@@ -7,17 +7,18 @@ import com.squaretoast.domain.menu.ModifierOption;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Predicate;
+import org.jspecify.annotations.Nullable;
 
 /** The menu JSON shared by POS, KDS and guest QR, with each item and option's derived 86 state. */
 public final class MenuViews {
 
     private MenuViews() {}
 
-    /** Items for which {@code include} is true (e.g. only QR-visible ones for guests). */
-    public static MenuView view(LocationMenu menu, Predicate<UUID> include) {
+    /** Items for which {@code include} is true (e.g. only QR-visible ones for guests), plus the channel's menus (B8). */
+    public static MenuView view(LocationMenu menu, Predicate<UUID> include, StoreMenus.Snapshot menus) {
         Availability a = Availability.of(menu.levels());
         return new MenuView(menu.items().stream().filter(i -> include.test(i.id()))
-                .map(i -> item(i, a, menu.currency().code())).toList());
+                .map(i -> item(i, a, menu.currency().code())).toList(), menus.timezone(), menus.nextChangeAt(), menus.menus());
     }
 
     private static ItemView item(MenuItem i, Availability a, String currency) {
@@ -33,7 +34,8 @@ public final class MenuViews {
         return new OptionView(o.id(), o.name(), o.priceDeltaCents(), a.option(o));
     }
 
-    public record MenuView(List<ItemView> items) {}
+    public record MenuView(List<ItemView> items, String timezone, java.time.@Nullable Instant nextChangeAt,
+                           List<StoreMenus.MenuInfo> menus) {}
 
     public record ItemView(UUID id, String name, long priceCents, String currency, boolean available, List<GroupView> modifierGroups) {}
 

@@ -2,9 +2,13 @@ package com.squaretoast.menu;
 
 import com.squaretoast.device.DevicePrincipal;
 import com.squaretoast.menu.MenuViews.MenuView;
+import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -21,10 +25,14 @@ class MenuController {
 
     private final MenuRepository menus;
     private final EightySixService eightySix;
+    private final StoreMenus storeMenus;
+    private final JdbcClient db;
 
-    MenuController(MenuRepository menus, EightySixService eightySix) {
+    MenuController(MenuRepository menus, EightySixService eightySix, StoreMenus storeMenus, JdbcClient db) {
         this.menus = menus;
         this.eightySix = eightySix;
+        this.storeMenus = storeMenus;
+        this.db = db;
     }
 
     @GetMapping(path = "/locations/{locationId}/menu", version = "1")
@@ -33,8 +41,12 @@ class MenuController {
         if (!device.locationId().equals(locationId)) {
             return ResponseEntity.notFound().build();
         }
-        return menus.load(locationId).map(m -> ResponseEntity.ok(MenuViews.view(m, id -> true)))
-                .orElseGet(() -> ResponseEntity.notFound().build());
+        // B8: the POS honours visible_pos; it still lists items whose menu is closed (shown as "Closed now").
+        return menus.load(locationId).map(m -> {
+            Set<UUID> visible = new HashSet<>(db.sql("select id from menu_item where location_id = ? and visible_pos")
+                    .params(locationId).query(UUID.class).list());
+            return ResponseEntity.ok(MenuViews.view(m, visible::contains, storeMenus.load(locationId, StoreMenus.POS, Instant.now())));
+        }).orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     @GetMapping(path = "/locations/{locationId}/inventory", version = "1")

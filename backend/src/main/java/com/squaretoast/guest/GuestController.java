@@ -7,6 +7,7 @@ import com.squaretoast.guest.GuestOrders.Table;
 import com.squaretoast.menu.MenuRepository;
 import com.squaretoast.menu.MenuViews;
 import com.squaretoast.menu.MenuViews.MenuView;
+import com.squaretoast.menu.StoreMenus;
 import com.squaretoast.payment.CardMethod;
 import com.squaretoast.payment.CheckBills;
 import com.squaretoast.payment.CheckBills.Bill;
@@ -14,6 +15,7 @@ import com.squaretoast.payment.CheckPaymentService;
 import com.squaretoast.payment.PaymentException;
 import com.squaretoast.payment.PublishableKey;
 import com.squaretoast.payment.StartedPayment;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -48,7 +50,11 @@ class GuestController {
 
     record Started(UUID paymentId, @Nullable String clientSecret, String publishableKey) {}
 
-    record Problem(String error) {}
+    record Problem(String error, @Nullable UUID itemId) {
+        Problem(String error) {
+            this(error, null);
+        }
+    }
 
     private record OwnedCheck(String orderStatus) {}
 
@@ -66,9 +72,11 @@ class GuestController {
     private final CheckPaymentService checkPayments;
     private final PublishableKey publishableKey;
     private final JdbcClient db;
+    private final StoreMenus storeMenus;
 
     GuestController(GuestOrders orders, MenuRepository menus, CheckBills bills, CheckPaymentService checkPayments,
-                    PublishableKey publishableKey, JdbcClient db) {
+                    PublishableKey publishableKey, JdbcClient db, StoreMenus storeMenus) {
+        this.storeMenus = storeMenus;
         this.orders = orders;
         this.menus = menus;
         this.bills = bills;
@@ -82,8 +90,10 @@ class GuestController {
         Table t = tableFor(qr);
         Set<UUID> visible = new HashSet<>(db.sql("select id from menu_item where location_id = ? and active and visible_qr")
                 .params(t.location()).query(UUID.class).list());
+        StoreMenus.Snapshot open = storeMenus.load(t.location(), StoreMenus.QR, Instant.now());
+        visible.removeIf(id -> !open.open(id)); // B8: guests see only items in a menu open now on QR
         return menus.load(t.location())
-                .map(m -> new TableView(t.label(), m.currency().code(), MenuViews.view(m, visible::contains)))
+                .map(m -> new TableView(t.label(), m.currency().code(), MenuViews.view(m, visible::contains, open)))
                 .orElseThrow(NotFound::new);
     }
 
@@ -165,7 +175,7 @@ class GuestController {
 
     @ExceptionHandler
     ResponseEntity<Problem> refused(GuestOrders.Refused e) {
-        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT).body(new Problem(e.code));
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT).body(new Problem(e.code, e.itemId));
     }
 
     @ExceptionHandler

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Ticket } from './board';
-import { PAGE_SIZE, bumpFor, keyCommand, pageFrom, pushBump, reselect, takeRecall, type BumpEntry } from './keys';
+import { PAGE_SIZE, bumpFor, dropBump, keyCommand, onPage, pageFrom, pushBump, reselect, takeRecall, type BumpEntry } from './keys';
 
 const plain = { tagName: 'BODY', isContentEditable: false };
 const key = (k: string, mods: Partial<{ ctrlKey: boolean; altKey: boolean; metaKey: boolean }> = {}) =>
@@ -47,8 +47,49 @@ describe('keyCommand (K6a default bump bar map)', () => {
     expect(keyCommand(key('r'), null)).toEqual({ kind: 'recall' });
   });
 
-  it('still handles keys when a ticket button has focus, so a mouse click never steals the bump bar', () => {
-    expect(keyCommand(key('Enter'), { tagName: 'BUTTON', isContentEditable: false })).toEqual({ kind: 'bump' });
+  it('leaves Enter and Space to a focused button or link so keyboard and screen-reader users can press it', () => {
+    const button = { tagName: 'BUTTON', isContentEditable: false };
+    expect(keyCommand(key('Enter'), button)).toBeNull();
+    expect(keyCommand(key(' '), button)).toBeNull();
+    expect(keyCommand(key('Enter'), { tagName: 'A', isContentEditable: false })).toBeNull();
+    expect(keyCommand(key('Enter'), { tagName: 'SUMMARY', isContentEditable: false })).toBeNull();
+    expect(keyCommand(key(' '), { tagName: 'DIV', isContentEditable: false, role: 'button' })).toBeNull();
+  });
+
+  it('still handles the other bump bar keys while a button has focus', () => {
+    const button = { tagName: 'BUTTON', isContentEditable: false };
+    expect(keyCommand(key('2'), button)).toEqual({ kind: 'select', index: 1 });
+    expect(keyCommand(key('r'), button)).toEqual({ kind: 'recall' });
+    expect(keyCommand(key('ArrowRight'), button)).toEqual({ kind: 'page', delta: 1 });
+  });
+
+  it('ignores a held key repeating for bump, recall and served, so one press acts once', () => {
+    const held = (k: string) => ({ ...key(k), repeat: true });
+    expect(keyCommand(held('Enter'), plain)).toBeNull();
+    expect(keyCommand(held('r'), plain)).toBeNull();
+    expect(keyCommand(held('s'), plain)).toBeNull();
+    expect(keyCommand(held('ArrowRight'), plain)).toEqual({ kind: 'page', delta: 1 });
+  });
+});
+
+describe('onPage (Enter and S act only on a ticket the cook can see)', () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `t${i}`);
+
+  it('is true only for a selected ticket inside the current page', () => {
+    expect(onPage(ids, 't2', 0)).toBe(true);
+    expect(onPage(ids, 't2', 9)).toBe(false);
+    expect(onPage(ids, 't9', 9)).toBe(true);
+    expect(onPage(ids, null, 0)).toBe(false);
+    expect(onPage(ids, 'gone', 0)).toBe(false);
+  });
+});
+
+describe('dropBump (the Recall button takes its bump off the R stack)', () => {
+  it('removes that course and station only', () => {
+    const a: BumpEntry = { courseId: 'a', stationId: null };
+    const b: BumpEntry = { courseId: 'a', stationId: 's1' };
+    expect(dropBump([a, b], { courseId: 'a', stationId: 's1' })).toEqual([a]);
+    expect(dropBump([a, b], { courseId: 'x', stationId: null })).toEqual([a, b]);
   });
 });
 

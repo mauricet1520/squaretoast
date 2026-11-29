@@ -468,6 +468,12 @@ one line's modifiers across columns, empty ticket).
 Open questions for the user: 1) is R = "recall last bump" right, or should R recall the selected ready ticket?
 2) Is a server-stored per-device setting worth a migration now, or keep K6b in browser storage for a first cut?
 
+**K6a done 2026-11-29** (user's go-ahead; R = recall last bump, as drafted). Audit fixed: Enter/Space on a focused
+button now press that button (keyboard and screen-reader users), a held key acts once, Enter/S act only on a ticket on
+the visible page and paging selects the new page's first ticket, R keeps its entry when the bump's event has not
+arrived yet and the Recall button clears its entry, changing station clears the selection, the slot marker is hidden
+from screen readers with a "Key n, selected" text instead. Not yet checked in a real browser or with a real bump bar.
+
 ### 10.6 (continued) K5 test lists and audit notes
 
 **RED tests (K5b)** — `KdsIT`: held list on the board (order, state, lines, location scoping), fire moves a course out

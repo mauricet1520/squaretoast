@@ -5,7 +5,7 @@ import { allDay, type AllDayGroup } from './allday';
 import { Bell } from './bell';
 import { applyEvent, emptyBoard, fromSnapshot, sortForBoard, stationChips, stationWork, ticketsFor, type Allergen, type Board, type Highlight, type Ticket, type TicketLine } from './board';
 import { firstFire, fromHubEvent, type HubEvent } from './hub';
-import { PAGE_SIZE, bumpFor, keyCommand, pageFrom, pushBump, reselect, takeRecall, type BumpEntry } from './keys';
+import { PAGE_SIZE, bumpFor, dropBump, keyCommand, onPage, pageFrom, pushBump, reselect, takeRecall, type BumpEntry } from './keys';
 import { takePairingToken } from './pairing';
 import { ReconnectingStream } from './stream';
 import { ageBand, ageSeconds, formatAge, lateBell, policyFor, skewMs, timersKey, type AgeBand, type BandSnapshot, type KdsSettings } from './timers';
@@ -291,11 +291,17 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
   }
 
   onKeyRef.current = (e: KeyboardEvent) => {
-    const target = e.target instanceof HTMLElement ? e.target : null;
+    const el = e.target instanceof HTMLElement ? e.target : null;
+    const target = el === null ? null : { tagName: el.tagName, isContentEditable: el.isContentEditable, role: el.getAttribute('role') };
     const cmd = keyCommand(e, target);
     if (cmd === null) return;
-    e.preventDefault(); // Space must not scroll, Enter must not also press a focused button
-    const current = tickets.find((t) => t.courseId === selected);
+    e.preventDefault(); // Space must not scroll the board
+    // Enter and S act only on a ticket the cook can see on this page.
+    const current = onPage(ids, selected, start) ? tickets.find((t) => t.courseId === selected) : undefined;
+    const goToPage = (s: number) => {
+      setPageStart(s);
+      setSelected(tickets[s]?.courseId ?? null);
+    };
     switch (cmd.kind) {
       case 'select': {
         const t = tickets[start + cmd.index];
@@ -309,21 +315,29 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
       }
       case 'recall': {
         const { entry, rest } = takeRecall(bumpsRef.current, (id) => board.tickets.has(id));
-        bumpsRef.current = rest;
         const t = entry === null ? undefined : board.tickets.get(entry.courseId);
-        if (entry === null || t === undefined) break;
+        if (entry === null || t === undefined) {
+          bumpsRef.current = rest;
+          break;
+        }
+        const ready = entry.stationId === null
+          ? t.state === 'READY'
+          : t.lines.flatMap((l) => l.tasks ?? []).filter((k) => k.stationId === entry.stationId).every((k) => k.state === 'DONE');
+        // The bump's own event may not be here yet: keep the entry so a second R still works.
+        if (!ready) break;
+        bumpsRef.current = rest;
         if (entry.stationId !== null) void actAtStation(t, entry.stationId, 'RECALL');
-        else if (t.state === 'READY') void act(t, 'RECALL');
+        else void act(t, 'RECALL');
         break;
       }
       case 'serve':
         if (station === null && current?.state === 'READY') void act(current, 'SERVE');
         break;
       case 'page':
-        setPageStart(pageFrom(start, cmd.delta, tickets.length));
+        goToPage(pageFrom(start, cmd.delta, tickets.length));
         break;
       case 'first':
-        setPageStart(0);
+        goToPage(0);
         break;
     }
   };
@@ -345,7 +359,12 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
         {mode.kind === 'hub' && <span class="muted">Local hub</span>}
         <label>
           Station{' '}
-          <select value={station ?? ''} onChange={(e) => setStation(e.currentTarget.value || null)}>
+          <select value={station ?? ''} onChange={(e) => {
+            // Another station's board: start fresh rather than land on whatever sits at the old position.
+            setStation(e.currentTarget.value || null);
+            setSelected(null);
+            setPageStart(0);
+          }}>
             <option value="">All</option>
             {stations.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
@@ -397,7 +416,10 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
             <li key={t.courseId} data-slot={slot ?? undefined} aria-current={isSelected ? 'true' : undefined}
               class={`ticket ${t.state.toLowerCase()} age-${bands.get(t.courseId) ?? 'ok'}${isSelected ? ' selected' : ''}`}>
               <div class="ticket-head">
-                {slot !== null && <span class="slot" aria-label={`Key ${slot}`}>{isSelected ? '▶ ' : ''}{slot}</span>}
+                {slot !== null && <>
+                  <span class="slot" aria-hidden="true">{isSelected ? '▶ ' : ''}{slot}</span>
+                  <span class="visually-hidden">Key {slot}{isSelected ? ', selected' : ''}</span>
+                </>}
                 <strong>{t.table ?? 'No table'}</strong>
                 {t.courseNo > 0 && <span>Course {t.courseNo}</span>}
                 {(t.priority === 'RUSH' || t.priority === 'VIP') && <span class="priority">{t.priority}</span>}
@@ -432,10 +454,17 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
                   if (work !== null) {
                     return work.action === 'BUMP'
                       ? <button onClick={() => bump(t, { courseId: t.courseId, stationId: work.stationId })}>Bump</button>
-                      : <button onClick={() => void actAtStation(t, work.stationId, 'RECALL')}>Recall</button>;
+                      : <button onClick={() => {
+                          bumpsRef.current = dropBump(bumpsRef.current, { courseId: t.courseId, stationId: work.stationId });
+                          void actAtStation(t, work.stationId, 'RECALL');
+                        }}>Recall</button>;
                   }
                   return KITCHEN[t.state].map((a) => (
-                    <button key={a} onClick={() => (a === 'BUMP' ? bump(t, { courseId: t.courseId, stationId: null }) : void act(t, a))}>{LABEL[a]}</button>
+                    <button key={a} onClick={() => {
+                      if (a === 'BUMP') return bump(t, { courseId: t.courseId, stationId: null });
+                      if (a === 'RECALL') bumpsRef.current = dropBump(bumpsRef.current, { courseId: t.courseId, stationId: null });
+                      void act(t, a);
+                    }}>{LABEL[a]}</button>
                   ));
                 })()}
               </div>

@@ -17,26 +17,31 @@ export type KeyCommand =
   | { kind: 'page'; delta: 1 | -1 }
   | { kind: 'first' };
 
-type KeyLike = { key: string; ctrlKey: boolean; altKey: boolean; metaKey: boolean };
-type TargetLike = { tagName: string; isContentEditable: boolean } | null;
+type KeyLike = { key: string; ctrlKey: boolean; altKey: boolean; metaKey: boolean; repeat?: boolean };
+type TargetLike = { tagName: string; isContentEditable: boolean; role?: string | null } | null;
 
 const FORM_FIELDS = new Set(['INPUT', 'SELECT', 'TEXTAREA']);
+/** Things Enter or Space press: the browser's own action wins there, so keyboard users can still use them. */
+const PRESSABLE = new Set(['BUTTON', 'A', 'SUMMARY']);
 
 /** The command for a key press, or null when the screen should leave the key alone. */
 export function keyCommand(e: KeyLike, target: TargetLike): KeyCommand | null {
   if (e.ctrlKey || e.altKey || e.metaKey) return null;
   if (target !== null && (target.isContentEditable || FORM_FIELDS.has(target.tagName))) return null;
   if (e.key.length === 1 && e.key >= '1' && e.key <= '9') return { kind: 'select', index: Number(e.key) - 1 };
+  const once = e.repeat !== true; // a held key must not bump ticket after ticket
   switch (e.key) {
     case 'Enter':
-    case ' ':
-      return { kind: 'bump' };
+    case ' ': {
+      const pressable = target !== null && (PRESSABLE.has(target.tagName) || target.role === 'button');
+      return once && !pressable ? { kind: 'bump' } : null;
+    }
     case 'r':
     case 'R':
-      return { kind: 'recall' };
+      return once ? { kind: 'recall' } : null;
     case 's':
     case 'S':
-      return { kind: 'serve' };
+      return once ? { kind: 'serve' } : null;
     case 'ArrowRight':
       return { kind: 'page', delta: 1 };
     case 'ArrowLeft':
@@ -65,6 +70,13 @@ export function pageFrom(start: number, delta: number, total: number): number {
   return Math.min(Math.max(start + delta * PAGE_SIZE, 0), last);
 }
 
+/** True when {@code selected} is one of the tickets on the page starting at {@code start}. */
+export function onPage(ids: readonly string[], selected: string | null, start: number): boolean {
+  if (selected === null) return false;
+  const i = ids.indexOf(selected);
+  return i >= start && i < start + PAGE_SIZE;
+}
+
 /** One bump this screen made: the whole course (stationId null) or one station's part of it. */
 export type BumpEntry = { courseId: string; stationId: string | null };
 
@@ -76,8 +88,12 @@ export function bumpFor(t: Ticket, station: string | null, cloud: boolean): Bump
 }
 
 export function pushBump(stack: readonly BumpEntry[], e: BumpEntry): BumpEntry[] {
-  const rest = stack.filter((x) => x.courseId !== e.courseId || x.stationId !== e.stationId);
-  return [...rest, e].slice(-RECALL_DEPTH);
+  return [...dropBump(stack, e), e].slice(-RECALL_DEPTH);
+}
+
+/** The stack without {@code e}: used when the Recall button already undid that bump. */
+export function dropBump(stack: readonly BumpEntry[], e: BumpEntry): BumpEntry[] {
+  return stack.filter((x) => x.courseId !== e.courseId || x.stationId !== e.stationId);
 }
 
 /** The newest bump whose course is still on the board; bumps of courses that left are dropped on the way. */

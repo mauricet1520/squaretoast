@@ -473,3 +473,52 @@ Open questions for the owner:
   - publishing turns back on a catalog item the store switched off by hand (stores should use 86 or visibility instead);
   - the POS, KDS and QR clients don't yet reload on the `menu` event (client work);
   - the order snapshot test is folded into `republishUpdatesInPlaceAndKeepsOrderHistory`.
+
+## 14. B8 menus, dayparts and channels (draft 2026-11-29, NOT approved)
+
+Why: stores today have one flat list of items, with no sections ("Burgers", "Drinks") and no times. Toast and Square both let a group build menus once, show them only at set hours ("Lunch 11–3", "Happy hour") and only on chosen channels [T4][T6]. B8 adds that to the catalog, and B7's publish carries it to every store.
+
+- **What a menu is:** a named list of sections, each an ordered list of catalog items. An item may sit in many menus. A menu has:
+  - an owner scope (MERCHANT, GROUP or LOCATION). It can hold only items whose scope covers the menu's (same or wider), so a store menu may hold business-wide items, but a business-wide menu cannot hold one store's item;
+  - hours: zero or more windows of (days of the week, start, end) in the store's own `location.timezone`; no windows means all day, every day. Day mask bit 0 is Monday, bit 6 is Sunday (ISO order);
+  - channels: one or more of `POS`, `QR` (`ONLINE` is reserved for later, no online ordering exists yet).
+- **What a guest or server sees:** an item shows on a channel when it is in at least one menu that is open now on that channel, and the store's own `visible_pos` / `visible_qr` still allows it. B8 also makes the POS honour `visible_pos`, which it ignores today (`MenuController` passes `id -> true`). 86 is separate: a closed item is hidden, an open 86'd item shows as 86'd, as now. Modifier options follow their item. Menus may overlap (Food and Drinks open at once is normal). A store with no published menus behaves as today: every active item shows.
+- **Time rules** (one pure class, `MenuHours`):
+  - a window with end before start crosses midnight (Fri 22:00–02:00 is open Saturday 01:00) and belongs to the day it starts;
+  - times are compared as local wall-clock times, so on DST days a window simply follows the clock: a start inside the skipped hour opens at the first valid time after it (that instant is its `nextChangeAt`), and in the repeated hour a boundary counts at its first occurrence;
+  - each view gives `nextChangeAt` (the next open or close, as an instant) so clients reload then, with no server timer;
+  - the view also carries each menu's `hours` and the store `timezone`, so an offline POS (Android) evaluates them itself with the same rules (a Kotlin port of `MenuHours`, tested with the same cases).
+- **Ordering:**
+  - QR: the server refuses an item that is not open on QR now, with a new refusal code `ITEM_CLOSED` naming the item (today a hidden item gives `INVALID_ORDER`). Checked at order commit, like 86.
+  - POS: the server accepts it, because the offline outbox may commit an order rung in just before close. The POS hides closed items, and shows them under "Closed now" for a manager to ring by hand.
+- **Who:** `MENU_EDIT` at the menu's scope to create and change menus, sections, hours and channels (as items). No prices live in menus in B8 (menu-specific prices, like Toast's happy hour pricing [T6], come with B12 discounts or later).
+- **Admin API** (If-Match on every PATCH, as B5):
+  - `GET/POST /admin/catalog/menus`, `GET/PATCH /{id}`, `POST /{id}/archive`;
+  - `PUT /admin/catalog/menus/{id}/sections` replaces the whole ordered list of sections and items in one go (simpler for a drag-and-drop UI than per-row calls);
+  - hours and channels are fields on the menu PATCH.
+  - 422 for: an item that does not cover the menu's scope, an empty channel list, a window with start equal to end, a bad day mask.
+- **Publish (extends B7):** live menus that cover the store are copied to new store tables with the same in-place, never-delete rule; `catalog_publication.catalog_kind` gains `MENU` and `SECTION`. Archived or uncovered menus are turned off. Preview lists menu changes too.
+  - Child rows (hours, channels, section items) have no catalog id of their own, so publish replaces them as a whole for each store menu. They hold no order history, so this is safe. Sections keep stable rows through `SECTION`.
+  - A section skips items not published to that store (outside its scope, or archived).
+  - A menu change bumps `location.menu_version` and sends the `menu` event, as items do.
+- **Data (`V18`):**
+  - catalog side: `catalog_menu(id, merchant_id, owner_scope_kind, owner_scope_id, name, version, archived_at)`, `catalog_menu_section(id, menu_id, name, sort)`, `catalog_menu_section_item(section_id, item_id, sort)`, `catalog_menu_hours(menu_id, dow_mask 1..127, start_local time, end_local time)`, `catalog_menu_channel(menu_id, channel)`;
+  - store side: `menu(id, location_id, name, active)`, `menu_section`, `menu_section_item`, `menu_hours`, `menu_channel`;
+  - alter `catalog_publication`'s kind check to add `MENU` and `SECTION`, and replace `catalog_publication_same_merchant()` (today any unknown kind falls into the OPTION branch);
+  - replace `bump_catalog_version()` with branches for the new tables (sections, items, hours and channels find their merchant through the menu), plus triggers on each;
+  - same-merchant and owner-fixed triggers; `@NullMarked` on any new package.
+- **Views:** the POS and QR menu JSON gains `menus: [{id, name, openNow, sections: [{name, itemIds}]}]` and `nextChangeAt`; the flat item list stays, so old clients keep working.
+- **Audit:** `CATALOG_MENU_CREATED`, `_CHANGED`, `_ARCHIVED`, with before and after.
+- **Tests:**
+  - `MenuHoursTest.evaluatesInLocationTimezoneAcrossDst`, `.startInSkippedHourOpensAfterTheGap`, `.boundaryInRepeatedHourCountsOnce`, `.overnightWindowCrossesMidnight`, `.overnightSundayWrapsToMonday`, `.noWindowsMeansAlwaysOpen`, `.nextChangeAtIsTheNextBoundary`
+  - `CatalogMenuIT.menuHoldsOnlyItemsCoveringItsScope`, `.sectionsReplaceAtomically`, `.patchNeedsIfMatch`, `.gmCanEditOwnStoreMenuOnly`, `.badHoursAre422`
+  - `CatalogPublishIT.publishCopiesMenusAndTurnsOffArchivedOnes`, `.sectionSkipsItemsNotAtTheStore`, `.menuChangeBumpsCatalogVersion`
+  - `GuestMenuIT.qrHidesPosOnlyMenus`, `.qrHidesClosedMenus`, `.qrOrderForClosedItemIs422`, `.storeWithNoMenusShowsEverything`
+  - `DeviceMenuIT.posAcceptsOrderForClosedItem`, `.posHidesItemsNotVisibleOnPos`, `.viewCarriesHoursAndTimezone`
+  - Android: `MenuHoursTest` (same cases as the backend)
+
+Open questions for the owner:
+1. Should overlapping menus on one channel be refused? (Draft: no, overlap is allowed; the earlier list named `overlappingMenusRejectedForSameChannel`, but Food and Drinks open together is normal, as in Toast.)
+2. Can the POS ring an item whose menu is closed? (Draft: yes, under "Closed now"; QR cannot.)
+3. Menu-specific prices (happy hour)? (Draft: not in B8.)
+4. V12 and V13 are held by the kds-ops branch, so they will land after V14–V18. Turn on Flyway `outOfOrder` for that merge, or renumber them? (Draft: renumber them on that branch before it merges, so production never runs out of order.)

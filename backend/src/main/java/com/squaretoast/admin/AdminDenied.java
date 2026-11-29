@@ -63,5 +63,11 @@ final class AdminDenied extends RuntimeException {
         ResponseEntity<Void> unavailable(MfaCrypto.Unavailable e) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
         }
+
+        /** No PIN key configured (B9): PINs cannot be made or checked. */
+        @ExceptionHandler(Pins.Unavailable.class)
+        ResponseEntity<Void> noPinKey(Pins.Unavailable e) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        }
     }
 }

@@ -13,5 +13,6 @@ public enum Permission {
     TIME_EDIT,
     STAFF_MANAGE,
     LOCATION_EDIT,
-    AUDIT_READ
+    AUDIT_READ,
+    WAGE_EDIT
 }

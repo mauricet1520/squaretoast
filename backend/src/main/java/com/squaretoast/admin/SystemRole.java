@@ -12,6 +12,7 @@ import static com.squaretoast.admin.Permission.STAFF_MANAGE;
 import static com.squaretoast.admin.Permission.TIME_EDIT;
 import static com.squaretoast.admin.Permission.TIPS_MANAGE;
 import static com.squaretoast.admin.Permission.VOID;
+import static com.squaretoast.admin.Permission.WAGE_EDIT;
 
 import java.util.Collections;
 import java.util.EnumSet;
@@ -21,9 +22,9 @@ import java.util.Set;
 public enum SystemRole {
     OWNER(EnumSet.allOf(Permission.class)),
     GROUP_ADMIN(EnumSet.of(MENU_EDIT, MENU_PUBLISH, PRICE_EDIT, DISCOUNT_APPLY_MANAGER, VOID, REPORTS_SALES, REPORTS_LABOR,
-            TIPS_MANAGE, TIME_EDIT, STAFF_MANAGE, LOCATION_EDIT, AUDIT_READ)),
+            TIPS_MANAGE, TIME_EDIT, STAFF_MANAGE, LOCATION_EDIT, AUDIT_READ, WAGE_EDIT)),
     GM(EnumSet.of(MENU_EDIT, DISCOUNT_APPLY_MANAGER, VOID, REPORTS_SALES, REPORTS_LABOR, TIPS_MANAGE, TIME_EDIT, STAFF_MANAGE,
-            LOCATION_EDIT)),
+            LOCATION_EDIT, WAGE_EDIT)),
     SHIFT_LEAD(EnumSet.of(DISCOUNT_APPLY_MANAGER, VOID, REPORTS_SALES, TIME_EDIT)),
     STAFF(EnumSet.noneOf(Permission.class));
 

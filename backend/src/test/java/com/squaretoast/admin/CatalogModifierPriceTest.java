@@ -48,4 +48,11 @@ class CatalogModifierPriceTest {
         assertThatThrownBy(() -> CatalogModifierPrice.cheapest(100, List.of(new CatalogModifierPrice.Choice(0, 1, List.of(-150L)))))
                 .isInstanceOf(CatalogModifierPrice.BelowZero.class);
     }
+
+    @Test
+    void groupWithFewerOptionsThanItsMinimumCannotBeAnswered() {
+        assertThatThrownBy(() -> CatalogModifierPrice.cheapest(500, List.of(new CatalogModifierPrice.Choice(2, 2, List.of(100L)))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .isNotInstanceOf(CatalogModifierPrice.BelowZero.class);
+    }
 }

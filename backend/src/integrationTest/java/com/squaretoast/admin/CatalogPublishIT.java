@@ -396,6 +396,46 @@ class CatalogPublishIT {
     }
 
     @Test
+    void unchangedStoreGetsNoNewMenuVersion() {
+        UUID burger = item("MERCHANT", merchant, 1299);
+        publishNow(east);
+        UUID eastBurger = storeRow("ITEM", burger, east);
+        long menuVersion = a.count("select menu_version from location where id = ?", east);
+        long rowVersion = a.count("select version from menu_item where id = ?", eastBurger);
+
+        JsonNode run = publishNow(east).get("runs").get(0);
+        assertThat(run.get("menuVersion").asLong()).isEqualTo(menuVersion);
+        assertThat(a.count("select menu_version from location where id = ?", east)).as("devices need not reload").isEqualTo(menuVersion);
+        assertThat(a.count("select count(*) from realtime_event where location_id = ? and topic = 'menu'", east)).isEqualTo(1);
+        assertThat(a.count("select version from menu_item where id = ?", eastBurger)).as("an unchanged row is not rewritten")
+                .isEqualTo(rowVersion);
+        assertThat(a.count("select count(*) from audit_event where merchant_id = ? and action = 'CATALOG_PUBLISHED'", merchant))
+                .as("the publish itself is still recorded").isEqualTo(2);
+    }
+
+    @Test
+    void missingStoreRowIsRecreated() {
+        UUID burger = item("MERCHANT", merchant, 1299);
+        publishNow(east);
+        UUID gone = storeRow("ITEM", burger, east);
+        db.sql("delete from menu_item where id = ?").params(gone).update();
+
+        JsonNode run = publishNow(east).get("runs").get(0);
+        assertThat(run.get("added").asInt()).isEqualTo(1);
+        UUID again = storeRow("ITEM", burger, east);
+        assertThat(again).isNotEqualTo(gone);
+        assertThat(storeItemPrice(again)).isEqualTo(1299);
+    }
+
+    @Test
+    void storeCurrencyChangeBumpsCatalogVersion() {
+        a.count("with x as (insert into currency(code, minor_digits) values ('CAD', 2) on conflict do nothing returning 1) select count(*) from x");
+        long v = catalogVersion();
+        db.sql("update location set currency = 'CAD' where id = ?").params(north).update();
+        assertThat(catalogVersion()).isGreaterThan(v);
+    }
+
+    @Test
     void everyPublishWritesOneAuditEventPerStore() {
         item("MERCHANT", merchant, 1299);
         publishNow(east, west);

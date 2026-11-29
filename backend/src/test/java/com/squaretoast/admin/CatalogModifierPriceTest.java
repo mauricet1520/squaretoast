@@ -31,4 +31,21 @@ class CatalogModifierPriceTest {
                 .as("overflow is an error, never a wrapped price")
                 .isInstanceOf(ArithmeticException.class);
     }
+
+    /** Slice B7: the cheapest line a guest could build picks every required option and any extra negative ones. */
+    @Test
+    void cheapestLinePicksRequiredAndNegativeOptions() {
+        var swaps = new CatalogModifierPrice.Choice(0, 2, List.of(100L, -30L, -20L, -10L));
+        assertThat(CatalogModifierPrice.cheapest(500, List.of(swaps))).as("the two most negative, up to max").isEqualTo(450);
+
+        var temp = new CatalogModifierPrice.Choice(1, 1, List.of(200L, 300L));
+        assertThat(CatalogModifierPrice.cheapest(500, List.of(temp))).as("one is required, the cheapest").isEqualTo(700);
+
+        var sides = new CatalogModifierPrice.Choice(2, 3, List.of(50L, 0L, 25L, -5L));
+        assertThat(CatalogModifierPrice.cheapest(500, List.of(swaps, sides))).isEqualTo(500 - 50 + (-5 + 0));
+        assertThat(CatalogModifierPrice.cheapest(500, List.of())).isEqualTo(500);
+
+        assertThatThrownBy(() -> CatalogModifierPrice.cheapest(100, List.of(new CatalogModifierPrice.Choice(0, 1, List.of(-150L)))))
+                .isInstanceOf(CatalogModifierPrice.BelowZero.class);
+    }
 }

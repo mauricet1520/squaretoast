@@ -424,7 +424,7 @@ Open questions for the owner:
 
 ---
 
-## 13. B7 publish the catalog to stores (DRAFT, not approved)
+## 13. B7 publish the catalog to stores (approved 2026-11-29 with the drafted defaults: GMs cannot publish, no import of store menus, no scheduled publishes)
 
 Why: B5 and B6 built one catalog, but the POS, KDS and QR still read each store's own `menu_item`, `modifier_group` and `modifier_option` rows (V1). B7 copies the catalog into those rows, so a group admin changes a burger once and every store gets it. Toast calls this "publish"; Square pushes changes straight away. B7 does it on purpose, with a preview first, so nothing changes mid-shift by accident.
 

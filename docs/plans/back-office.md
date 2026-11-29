@@ -366,3 +366,48 @@ Open questions for the owner:
   - "is this location covered" is checked only in the app, not in the DB;
   - anyone who can see an item can read its price at any store of the merchant;
   - lists aren't paginated, and the item list runs 2 queries per item.
+
+---
+
+## 12. B6 group modifier groups and options (DRAFT, not approved)
+
+Why: today `modifier_group` and `modifier_option` belong to one location (V1), so "Burger temp" or "Add cheese" is rebuilt at every store. B6 adds them to the catalog, like B5 did for items, so one group can be linked to many catalog items and priced per store. Publishing into the per-location tables the POS reads is B7, so B6 changes nothing the POS, KDS or QR see.
+
+- **Who:** follows B5.
+  - MENU_EDIT at the owner scope creates and changes groups and options, and links groups to items.
+  - Any price change needs PRICE_EDIT where it applies: the option's base delta at the owner scope, an override at that location.
+  - Foreign ids are 404 before any 403.
+- **Rules:**
+  - `min_select >= 0`, `max_select >= 1`, `max_select >= min_select`, and `min_select` ≤ the number of live options (checked when linking and when archiving an option), else 422.
+  - Option price deltas may be negative ("no cheese, -$0.50"); the line can never go below zero, which the existing commit check (S7-6) still enforces.
+  - A group may be linked only to items whose owner scope is inside the group's scope (a store's group can't go on a business-wide item), else 422.
+  - Same currency as the item, else 422.
+  - Archive, never delete. An archived group or option is frozen and drops out of future publishes.
+  - `If-Match` on group PATCH (412 stale, 428 missing), as in B5.
+- **Data (`V16`):**
+  - `catalog_modifier_group(id, merchant_id, owner_scope_kind, owner_scope_id, name 1–80, min_select, max_select, version, archived_at)`;
+  - `catalog_modifier_option(id, group_id, name 1–80, price_delta_cents bigint, currency, sort, archived_at)`;
+  - `catalog_item_modifier_group(item_id, group_id, sort)`, pk `(item_id, group_id)`;
+  - `catalog_option_price_override(option_id, location_id, price_delta_cents)`;
+  - same-merchant triggers, as in V15.
+- **API:**
+  - `GET/POST /admin/catalog/modifier-groups`, `GET/PATCH …/{id}`, `POST …/{id}/archive`;
+  - `POST …/{id}/options`, `PATCH /admin/catalog/modifier-options/{id}`, `POST …/{id}/archive`;
+  - `PUT/DELETE /admin/catalog/modifier-options/{id}/price-overrides/{locationId}` `{priceDeltaCents}`;
+  - `PUT/DELETE /admin/catalog/items/{itemId}/modifier-groups/{groupId}` `{sort}`.
+- **Audit:**
+  - `MODIFIER_GROUP_CREATED`, `_UPDATED`, `_ARCHIVED`;
+  - `MODIFIER_OPTION_CREATED`, `_UPDATED`, `_ARCHIVED`;
+  - `OPTION_PRICE_OVERRIDE_SET`, `_REMOVED`;
+  - `ITEM_MODIFIER_GROUP_LINKED`, `_UNLINKED`.
+- **Tests:**
+  - `ModifierCatalogIT.minMaxSelectValidated`, `.minSelectAboveLiveOptionsIs422`
+  - `.negativeDeltaAllowedButFinalLineNeverBelowZero` (resolver unit test: item price + deltas, floor check)
+  - `.overrideByLocation`, `.overrideOutsideScopeIs403`, `.foreignIdsAre404`
+  - `.storeGroupCannotLinkToBusinessItem`, `.archivedGroupAndOptionFrozen`
+  - `.staleIfMatchReturns412`, `.everyChangeWritesOneAuditEvent`
+
+Open questions for the owner:
+1. Can a store manager (GM) add their own store's modifier group, for example a local side? (Draft: yes for groups without a price change; adding priced options needs PRICE_EDIT.)
+2. Should modifier prices also follow price levels (the "Airport" level from B5)? (Draft: no, only base plus per-store override, to keep it simple; levels can come later.)
+3. Nested modifiers (a choice that opens another group, like "Side → Salad → Dressing")? (Draft: not in B6; Toast has them, so a later slice.)

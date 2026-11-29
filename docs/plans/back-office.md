@@ -535,3 +535,69 @@ Open questions for the owner:
   - the version-bump triggers fire per row, so one big `PUT .../sections` bumps `catalog_version` many times (harmless, a hot row);
   - a store with menus but none on QR shows guests nothing (as planned); the admin UI should warn;
   - a store menu section holding a hand-made store item always looks changed on publish.
+
+## 15. B9 employees, jobs across locations and POS PIN (draft, not approved)
+
+Why: today `employee` is one row per store with one role and the FLSA flags on it, and no Java code uses it. A server who works two stores is two people, with two names in reports and two tip histories. Toast and Square both keep one person with many jobs, a wage per job, and one passcode for the POS [T7][S1]. B9 builds that, so B10 (time clock) and B11 (tip pools) have a real person and a real job to point at.
+
+- **Jobs** are defined once per business, like Toast's jobs [T7]: `job(id, merchant_id, name, tipped, is_manager, is_supervisor, boh, default_wage_cents, archived_at, version)`. The FLSA flags live here, on the job, not on the person. Only `STAFF_MANAGE` at MERCHANT scope creates or changes a job, because one change reaches every store.
+- **A person** (`employee`) belongs to the business: name, owner equity and active-management flag (FLSA 20% owner rule), an optional link to an `app_user` (back-office login), a PIN, `archived_at`, `version`.
+- **An assignment** (`employee_job`) is a person doing a job at a store, with its own wage: `(id, employee_id, job_id, location_id, wage_cents, currency, wage_needs_review, ended_at, version)`. One person may hold many jobs at many stores. Assignments end, never delete (B10 time entries will point at them).
+- **Wage floor, in the database too:** a wage must be at least the state profile's `min_wage_cents`, or `min_cash_wage_cents` for a tipped job at a tip-credit store (422 from the API; a trigger on `employee_job` is the last wall). Turning off `job.tipped` or `location.uses_tip_credit` is refused while it would leave an open assignment under the floor. For a tipped job, `wage_cents` is the cash wage; B10 computes overtime on the full minimum wage using `job.tipped` (CLAUDE.md 5). The profile has no city or county minimums yet; noted, not solved here.
+- **Who sees and edits whom:**
+  - you see a person when you hold `STAFF_MANAGE` at a scope covering any store where they have an open assignment (MERCHANT scope sees everyone, including people with no assignment yet). So creating a person below MERCHANT scope needs a first assignment at a store you manage, in the same request;
+  - you add, change or end an assignment only at a store you hold `STAFF_MANAGE` over. Assignments at stores outside your scope show only as a count ("works at 2 other stores"), never the store, job or wage;
+  - wages need `WAGE_EDIT` at that store as well (new permission, seeded on OWNER, GROUP_ADMIN and GM), so a shift lead can run the team without seeing pay. Wage changes are audited with before and after;
+  - name: any manager who can see the person. PIN reset: only if the person's linked user holds no permission, at any store you share, that you do not also hold there; otherwise MERCHANT scope only. Otherwise a GM could reset an owner's PIN and sign in with the owner's rights (§6: nobody hands out more than they hold);
+  - owner equity, owner active-management and the app-user link: MERCHANT scope only (they decide FLSA and back-office access). The link is one user per person, same merchant;
+  - foreign or hidden ids are 404, as everywhere, including `?location=` for a store you cannot see.
+- **FLSA, moved to job level** (the database stays the last wall, as now):
+  - the tip-pool eligibility triggers read the person's open assignments at the pool's store. A person is barred from a pool there if **any** of those jobs is manager or supervisor, or they are a 20%+ active owner, or (at a tip-credit store) any of those jobs is BOH. Barring on any job is the safe reading of the DOL rule [L1];
+  - changing a job's flags, adding, changing or ending an assignment at the pool's store, or changing the owner fields (which stay on `employee`) is refused while it would make someone in an open pool ineligible or leave them with no job at that store (the same rule as V2's employee trigger, which also refused a store move);
+  - the triggers lock the person's `employee_job` rows at that store and the location row `FOR SHARE`, keeping V2/V3's protection against a concurrent promotion;
+  - `tip_pool_member` keeps its snapshot columns and checks unchanged; `role_snapshot` holds the job names at that store, comma-joined.
+- **PIN:**
+  - the server makes the PIN: 6 random digits, unique in the business, shown once to the manager who asked (`POST /admin/employees/{id}/pin`); a new one replaces the old. A chosen PIN would need a "PIN taken" error, and that error tells the person a coworker's PIN;
+  - stored as `HMAC-SHA256(merchant key, pin)`, unique per merchant, where the merchant key is derived with HKDF from a server secret (`squaretoast.pin.key`, 32 bytes, required in production, like the MFA key) and the merchant id. This changes §6, which said Argon2id: a 6-digit PIN has only a million values, so any hash falls to an offline guess by someone holding the database; the secret key is the real wall, and HMAC lets the database index it, which a salted Argon2 cannot. §6 is updated in the same PR;
+  - the PINs themselves are never kept, so a key rotation means issuing every PIN again; `pin_key_id` only says which key made a row;
+  - never logged, never in audit (the existing redaction already covers `pin`), never returned after the first time; the response carries `Cache-Control: no-store`.
+- **POS sign-in:**
+  - `POST /api/v1/device/staff-session {pin}` with the device token. It finds the person by PIN, then requires an open assignment at the device's own store; otherwise the same generic 401 as a wrong PIN;
+  - it returns `{employeeId, displayName, jobs at this store, permissions, token, expiresAt}`. The token lasts one shift (12 hours), is bound to that device, and is stored hashed. It dies on sign-out (`DELETE`), a new PIN, the person's archive, their last assignment there ending, or the device being revoked;
+  - `permissions` are worked out on every request, not at sign-in, from the linked `app_user`'s grants at that store (B2's resolver), so a disabled user or a removed grant takes effect at once. No link means none. They are capped to a POS-safe list (`VOID`, `DISCOUNT_APPLY_MANAGER`, `TIME_EDIT`); permissions §6 puts behind MFA (`PRICE_EDIT`, `TIPS_MANAGE`, `STAFF_MANAGE`) never come through a PIN;
+  - B12 and B13 approvals will ask for the approver's PIN again at that moment, with a per-person lock (that PIN names someone), so a guessed PIN on a shared device is not enough;
+  - 5 wrong PINs from one device within 15 minutes lock that device's PIN sign-in for 15 minutes (429 with `Retry-After`). A wrong PIN names nobody, so the lock is on the device. A valid PIN for someone with no job at this store counts as wrong. There is no store-wide lock (one bored person could shut a store at dinner); instead 20 wrong PINs across a store in 15 minutes writes a `STAFF_PIN_ALERT` audit event for managers. Device lockouts are audit events too (`STAFF_PIN_LOCKED`); ordinary sign-ins are not;
+  - attempts go in `staff_pin_attempt(device_id, location_id, at, ok)`, indexed on `(device_id, at)` and `(location_id, at)`, purged after 30 days.
+- **Offline:** B9 signs in online only. An offline POS keeps whoever signed in last on that device until their token expires. Offline sign-in for a new person (a device-side verifier) is a later Android slice; it must never put the PIN key on the device.
+- **Admin API** (If-Match on every PATCH, as B5):
+  - `GET/POST /admin/jobs`, `GET/PATCH /admin/jobs/{id}`, `POST /{id}/archive` (refused while open assignments use it);
+  - `GET/POST /admin/employees` (`?location=` filter), `GET/PATCH /admin/employees/{id}`, `POST /{id}/archive` (ends every assignment, clears the PIN, revokes sessions);
+  - `POST /admin/employees/{id}/jobs`, `PATCH /admin/employees/{id}/jobs/{assignmentId}`, `POST .../{assignmentId}/end`;
+  - `POST /admin/employees/{id}/pin` returns the new PIN once.
+- **Data (`V19`):**
+  - new `job`, `employee_job`, `staff_session(id, employee_id, device_id, token_hash, expires_at, revoked_at)`, `staff_pin_attempt`;
+  - `employee` gains `merchant_id` (backfilled from its store), `app_user_id null` (unique), `pin_hmac`, `pin_key_id`, `archived_at`, `version`, with a unique index on `(merchant_id, pin_hmac)` (people with no PIN have null there, which Postgres allows many times);
+  - backfill: one `job` per distinct (merchant, role, flags), named after the role with a suffix when two share a name (`Server`, `Server (2)`), `tipped` false; one assignment per existing employee at their store, paid the state's full `min_wage_cents` (never the cash wage, since tipped is a guess) and marked `wage_needs_review`;
+  - in the same migration, drop and replace `enforce_tip_pool_eligibility()`, `enforce_employee_pool_eligibility()` and `enforce_location_tip_credit()` to read assignments, **before** dropping `employee.location_id`, `role`, `is_manager`, `is_supervisor`, `boh` (plpgsql would accept the drop and then fail on every write); new triggers on `job` and `employee_job`;
+  - same-merchant triggers for every link, including `app_user_id`, and `audit_event_same_merchant()` now checks `actor_employee_id` too; add `WAGE_EDIT` to the `role_permission` check; `@NullMarked` on any new package.
+- **Audit:** `JOB_CREATED/_CHANGED/_ARCHIVED`, `EMPLOYEE_CREATED/_CHANGED/_ARCHIVED`, `EMPLOYEE_JOB_ADDED/_CHANGED/_ENDED` (wages before and after), `EMPLOYEE_PIN_RESET` (who and when, never the PIN), `STAFF_PIN_LOCKED`, `STAFF_PIN_ALERT`. People are archived, never deleted, so audit rows keep their actor.
+- **Tests:**
+  - `EmployeeJobIT.onePersonTwoLocationsTwoWages`, `.otherStoresShowOnlyAsACount`, `.gmCannotAddJobAtOtherStore`, `.gmCreatesPersonOnlyWithAJobAtTheirStore`, `.wagesNeedWageEdit`, `.wageBelowStateFloorIs422`, `.ownerEquityNeedsMerchantScope`, `.endedJobKeepsHistory`, `.locationFilterOutsideScopeIs404`
+  - `WageFloorIT.triggerRefusesWageUnderFloor`, `.tipCreditOffRefusedWhileCashWageAssigned`, `.jobTippedOffRefusedWhileCashWageAssigned`
+  - `JobIT.onlyMerchantScopeEditsJobs`, `.archiveRefusedWhileAssigned`
+  - `PinTest.pinHmacNeedsKeyAndDiffersByMerchant`, `.generatedPinIsSixDigits`
+  - `PinIT.pinHashedAndUniquePerMerchant`, `.manyPeopleWithoutPin`, `.pinShownOnceNoStoreAndNeverLogged`, `.newPinRevokesSessions`, `.gmCannotResetPinOfHigherPrivilegedPerson`
+  - `StaffSessionIT.signInNeedsJobAtDeviceStore`, `.validPinWrongStoreCountsAsFailure`, `.pinAttemptsLockAfterFive`, `.storeWideBurstAlertsButDoesNotLock`, `.tokenBoundToDevice`, `.revokedDeviceKillsSessions`, `.disabledUserLosesPermissions`, `.permissionsCappedToPosSafeList`, `.archivedPersonKeepsAuditRows`
+  - `TipEligibilityIT.managerJobAtPoolStoreBars`, `.managerJobAtOtherStoreDoesNotBar`, `.twoJobsSameStoreManagerAndServerBars`, `.bohJobBarsAtTipCreditStore`, `.jobFlagChangeRefusedWhileInOpenPool`, `.ownerActiveMgmtChangeRefusedInOpenPool`, `.endAssignmentInOpenPoolRefused`, `.concurrentPromotionAndJoinCannotBothWin`
+  - `FlywayV19IT.backfillPaysAtLeastFullMinimumWage`, `.backfillSplitsSameNamedJobs`
+  - `FlywayV1IT`'s pool tests keep their assertions; only their seed helper changes (an employee now needs a job and an assignment). This is a setup change to old tests, named here so it is approved, not slipped in.
+- `/security-review` on the PIN, session and lockout code before the PR.
+
+Open questions for the owner:
+1. PIN: server-made 6 digits (draft), or let staff choose 4–8 digits like Toast, accepting that "PIN taken" leaks a coworker's PIN?
+2. PIN storage: keyed HMAC (draft), replacing §6's Argon2id, for the reason above?
+3. A person with a manager job and a server job at the same store: barred from that store's pool on every shift (draft, safest), or only on shifts worked as a server (needs B10 time entries and legal review)?
+4. Can a GM reset the PIN of a person who also works at another store? (Draft: yes, it is one PIN for the person, but only when that person holds no rights the GM lacks, as above.)
+6. Sign-in by PIN alone, as now drafted (fast, like Toast), or "tap your name, then PIN", which allows a per-person lock but is slower at a rush? (Draft: PIN alone; approvals ask again with a per-person lock.)
+7. New `WAGE_EDIT` permission so wages are not visible to everyone with `STAFF_MANAGE`? (Draft: yes, on OWNER, GROUP_ADMIN and GM.)
+5. Migration numbers: kds-ops holds `V12`, `V13` and also `V14__kitchen_flags`, which clashes with this branch's `V14__location_group_names`. Renumber all three on kds-ops to after `V19` before it merges? (Draft: yes.)

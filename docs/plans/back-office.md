@@ -536,7 +536,7 @@ Open questions for the owner:
   - a store with menus but none on QR shows guests nothing (as planned); the admin UI should warn;
   - a store menu section holding a hand-made store item always looks changed on publish.
 
-## 15. B9 employees, jobs across locations and POS PIN (draft, not approved)
+## 15. B9 employees, jobs across locations and POS PIN (approved 2026-11-29 with the drafted defaults: server-made 6-digit PIN, keyed HMAC, any manager or supervisor job bars the store's pool, PIN alone at sign-in, new WAGE_EDIT, renumber kds-ops migrations)
 
 Why: today `employee` is one row per store with one role and the FLSA flags on it, and no Java code uses it. A server who works two stores is two people, with two names in reports and two tip histories. Toast and Square both keep one person with many jobs, a wage per job, and one passcode for the POS [T7][S1]. B9 builds that, so B10 (time clock) and B11 (tip pools) have a real person and a real job to point at.
 

@@ -329,15 +329,15 @@ class FlywayV1IT {
         exec(member(pool, emp, false, false, 0, false, false));
         String where = " where id = '" + emp + "'";
 
-        assertRejected(CHECK_VIOLATION, "update employee set is_manager = true" + where);
-        assertRejected(CHECK_VIOLATION, "update employee set is_supervisor = true" + where);
+        assertRejected(CHECK_VIOLATION, changeJobOf(emp, "is_manager = true"));
+        assertRejected(CHECK_VIOLATION, changeJobOf(emp, "is_supervisor = true"));
         assertRejected(CHECK_VIOLATION, "update employee set owner_equity_bps = 2500, owner_active_mgmt = true" + where);
-        assertRejected(CHECK_VIOLATION, "update employee set boh = true" + where); // tip-credit location
-        assertRejected(CHECK_VIOLATION, "update employee set location_id = '" + location("MA", true) + "'" + where);
+        assertRejected(CHECK_VIOLATION, changeJobOf(emp, "boh = true")); // tip-credit location
+        assertRejected(CHECK_VIOLATION, "update employee_job set location_id = '" + location("MA", true) + "' where employee_id = '" + emp + "'");
 
         exec("update employee set display_name = 'Pat R.'" + where); // harmless edits still allowed
         exec("update tip_pool set closed_at = now() where id = '" + pool + "'");
-        exec("update employee set is_manager = true" + where); // promotion after the pool closes is fine
+        exec(changeJobOf(emp, "is_manager = true")); // promotion after the pool closes is fine
     }
 
     @Test
@@ -369,11 +369,11 @@ class FlywayV1IT {
         UUID loc = location("MA", false);
         UUID pool = tipPool(loc);
         UUID emp = employee(loc);
-        race(member(pool, emp, false, false, 0, false, false),
-                "update employee set is_manager = true where id = '" + emp + "'");
+        race(member(pool, emp, false, false, 0, false, false), changeJobOf(emp, "is_manager = true"));
         assertThat(column("""
-                select m.employee_id from tip_pool_member m join employee e on e.id = m.employee_id
-                where e.id = '%s' and e.is_manager""".formatted(emp))).isEmpty();
+                select m.employee_id from tip_pool_member m join employee_job a on a.employee_id = m.employee_id
+                join job j on j.id = a.job_id
+                where m.employee_id = '%s' and j.is_manager""".formatted(emp))).isEmpty();
     }
 
     @Test
@@ -497,12 +497,28 @@ class FlywayV1IT {
         return employee(loc, false, false, 0, false, false);
     }
 
+    /** B9: a person with one job at {@code loc}; the FLSA flags sit on the job, owner fields on the person. */
     private static UUID employee(UUID loc, boolean manager, boolean supervisor, int ownerBps, boolean ownerActive, boolean boh) {
         UUID id = UUID.randomUUID();
+        UUID job = UUID.randomUUID();
         execUnchecked("""
-                insert into employee(id, location_id, display_name, role, is_manager, is_supervisor, owner_equity_bps, owner_active_mgmt, boh)
-                values ('%s','%s','Pat','SERVER',%s,%s,%d,%s,%s)""".formatted(id, loc, manager, supervisor, ownerBps, ownerActive, boh));
+                insert into employee(id, merchant_id, display_name, owner_equity_bps, owner_active_mgmt)
+                select '%s', merchant_id, 'Pat', %d, %s from location where id = '%s'""".formatted(id, ownerBps, ownerActive, loc));
+        execUnchecked("""
+                insert into job(id, merchant_id, name, tipped, is_manager, is_supervisor, boh, default_wage_cents)
+                select '%s', merchant_id, 'Server %s', false, %s, %s, %s, 0 from location where id = '%s'"""
+                .formatted(job, job, manager, supervisor, boh, loc));
+        execUnchecked("""
+                insert into employee_job(id, employee_id, job_id, location_id, wage_cents, currency)
+                select '%s', '%s', '%s', l.id, p.min_wage_cents, 'USD'
+                from location l join state_compliance_profile p on p.state_code = l.state_code where l.id = '%s'"""
+                .formatted(UUID.randomUUID(), id, job, loc));
         return id;
+    }
+
+    /** B9: sets {@code assignments} on the job of the person's only assignment (the flags moved there from employee). */
+    private static String changeJobOf(UUID emp, String assignments) {
+        return "update job set " + assignments + " where id = (select job_id from employee_job where employee_id = '" + emp + "')";
     }
 
     private static UUID tipPool(UUID loc) {

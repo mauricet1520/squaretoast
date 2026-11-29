@@ -1,6 +1,7 @@
 package com.squaretoast.admin;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.squaretoast.admin.AdminFixture.Session;
 import com.squaretoast.admin.AdminFixture.User;
@@ -324,6 +325,34 @@ class ModifierCatalogIT {
         UUID burger = item("MERCHANT", merchant);
         assertThat(link(ownerSession, burger, g).statusCode()).as("a CAD option on a USD item").isEqualTo(422);
         assertThat(setOverride(ownerSession, id(cad), east, 50).statusCode()).as("a USD store").isEqualTo(422);
+    }
+
+    @Test
+    void otherCurrencyOptionOnLinkedGroupIs422() {
+        a.count("with x as (insert into currency(code, minor_digits) values ('CAD', 2) on conflict do nothing returning 1) select count(*) from x");
+        UUID g = group("MERCHANT", merchant, 0, 1);
+        UUID burger = item("MERCHANT", merchant);
+        assertThat(link(ownerSession, burger, g).statusCode()).isEqualTo(204);
+
+        assertThat(addOption(ownerSession, g, 100, "CAD").statusCode()).as("the group is on a USD item").isEqualTo(422);
+        assertThat(addOption(ownerSession, g, 100, "USD").statusCode()).isEqualTo(201);
+        assertThat(a.count("select count(*) from catalog_modifier_option where group_id = ?", g)).isEqualTo(1);
+    }
+
+    @Test
+    void ownerScopeNeverChangesInTheDatabase() {
+        UUID g = group("LOCATION", east, 0, 1);
+        UUID burger = item("LOCATION", east);
+        UUID other = a.merchant();
+        UUID otherLocation = a.location(other);
+
+        assertThatThrownBy(() -> a.count("with x as (update catalog_modifier_group set merchant_id = ?, owner_scope_id = ? "
+                + "where id = ? returning 1) select count(*) from x", other, otherLocation, g)).isInstanceOf(Exception.class);
+        assertThatThrownBy(() -> a.count("with x as (update catalog_modifier_group set owner_scope_id = ? "
+                + "where id = ? returning 1) select count(*) from x", west, g)).isInstanceOf(Exception.class);
+        assertThatThrownBy(() -> a.count("with x as (update catalog_item set merchant_id = ?, owner_scope_id = ? "
+                + "where id = ? returning 1) select count(*) from x", other, otherLocation, burger)).isInstanceOf(Exception.class);
+        assertThat(a.count("select count(*) from catalog_modifier_group where id = ? and owner_scope_id = ?", g, east)).isEqualTo(1);
     }
 
     @Test

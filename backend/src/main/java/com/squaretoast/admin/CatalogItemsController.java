@@ -402,7 +402,7 @@ class CatalogItemsController {
     }
 
     /** {@code "3"} (or {@code W/"3"}, or a bare 3); anything else matches no version. */
-    private static long version(String ifMatch) {
+    static long version(String ifMatch) {
         String v = ifMatch.strip();
         if (v.startsWith("W/")) {
             v = v.substring(2);
@@ -417,7 +417,7 @@ class CatalogItemsController {
         }
     }
 
-    private static String text(@Nullable String raw, int max) {
+    static String text(@Nullable String raw, int max) {
         String s = raw == null ? "" : raw.strip();
         if (s.isEmpty() || s.length() > max) {
             throw AdminDenied.badRequest();
@@ -454,7 +454,7 @@ class CatalogItemsController {
         return raw;
     }
 
-    private static ScopeKind scopeKind(@Nullable String s) {
+    static ScopeKind scopeKind(@Nullable String s) {
         try {
             return ScopeKind.valueOf(s == null ? "" : s);
         } catch (IllegalArgumentException e) {

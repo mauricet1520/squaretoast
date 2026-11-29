@@ -224,7 +224,8 @@ class CatalogMenuIT {
 
         assertThat(a.count("select count(*) from audit_event where entity_id = ? and action = 'CATALOG_MENU_CREATED'", m)).isOne();
         assertThat(a.count("select count(*) from audit_event where entity_id = ? and action = 'CATALOG_MENU_CHANGED'", m)).isOne();
-        assertThat(a.count("select count(*) from audit_event where entity_id = ? and action = 'CATALOG_MENU_ARCHIVED'", m)).isOne();
+        assertThat(a.count("select count(*) from audit_event where entity_id = ? and action = 'CATALOG_MENU_ARCHIVED'"
+                + " and before ->> 'archived' = 'false' and after ->> 'archived' = 'true'", m)).as("before and after").isOne();
     }
 
     @Test

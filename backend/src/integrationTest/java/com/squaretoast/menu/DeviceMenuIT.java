@@ -61,8 +61,13 @@ class DeviceMenuIT {
 
     @Test
     void posHidesItemsNotVisibleOnPos() {
+        UUID lunch = m.storeMenu(loc, "Lunch", "POS");
+        m.menuSection(lunch, "All", 0, burger, soda);
         m.setVisible(soda, false, true);
-        assertThat(itemIds(m.menu(loc))).containsExactly(burger.toString());
+        JsonNode menu = m.menu(loc);
+        assertThat(itemIds(menu)).containsExactly(burger.toString());
+        assertThat(menu.get("menus").get(0).get("sections").get(0).get("itemIds").toString())
+                .as("sections never name an item the view leaves out").isEqualTo("[\"" + burger + "\"]");
         m.setVisible(soda, true, false);
         assertThat(itemIds(m.menu(loc))).as("QR visibility does not matter on the POS")
                 .containsExactlyInAnyOrder(burger.toString(), soda.toString());

@@ -106,7 +106,10 @@ class GuestMenuIT {
         assertThat(drinks.get("sections").get(0).get("itemIds").get(0).asString()).isEqualTo(soda.toString());
 
         m.setVisible(soda, true, false);
-        assertThat(itemIds(guestMenu())).as("the store's own QR switch still applies").isEmpty();
+        JsonNode hidden = guestMenu();
+        assertThat(itemIds(hidden)).as("the store's own QR switch still applies").isEmpty();
+        assertThat(hidden.get("menus").get(0).get("sections").get(0).get("itemIds"))
+                .as("sections never name an item the view leaves out").isEmpty();
     }
 
     @Test

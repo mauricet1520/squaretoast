@@ -211,6 +211,9 @@ class ModifierCatalogController {
         if (g.archived()) {
             throw AdminDenied.conflict();
         }
+        if (linkedInOtherCurrency(id, currency)) {
+            throw AdminDenied.unprocessable(); // the group is already on an item priced in another currency
+        }
         UUID optionId = UUID.randomUUID();
         db.sql("""
                 insert into catalog_modifier_option(id, group_id, name, price_delta_cents, currency, sort)
@@ -455,6 +458,13 @@ class ModifierCatalogController {
 
     private boolean otherCurrencies(UUID groupId, String currency) {
         return db.sql("select count(*) from catalog_modifier_option where group_id = ? and archived_at is null and currency <> ?")
+                .params(groupId, currency).query(Long.class).single() > 0;
+    }
+
+    private boolean linkedInOtherCurrency(UUID groupId, String currency) {
+        return db.sql("""
+                select count(*) from catalog_item_modifier_group l join catalog_item i on i.id = l.item_id
+                where l.group_id = ? and i.currency <> ?""")
                 .params(groupId, currency).query(Long.class).single() > 0;
     }
 

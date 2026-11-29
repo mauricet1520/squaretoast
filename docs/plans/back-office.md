@@ -411,3 +411,13 @@ Open questions for the owner:
 1. Can a store manager (GM) add their own store's modifier group, for example a local side? (Draft: yes for groups without a price change; adding priced options needs PRICE_EDIT.)
 2. Should modifier prices also follow price levels (the "Airport" level from B5)? (Draft: no, only base plus per-store override, to keep it simple; levels can come later.)
 3. Nested modifiers (a choice that opens another group, like "Side → Salad → Dressing")? (Draft: not in B6; Toast has them, so a later slice.)
+
+### B6 as built (audit 2026-11-29)
+- Group and option PATCH reject changing the owner or the currency (400); make a new one instead. A DB trigger now also blocks any change to the owner scope or merchant of a catalog group or item.
+- An option can't be added in another currency while its group is linked to an item in a different one (422), and an option override must match the store's currency (422).
+- Archiving an option of a linked group is 422 if it would leave fewer live options than `min_select`. Raising `min_select` on a linked group is checked the same way.
+- The Sonnet audit found no CLAUDE.md break. It found two mediums, both fixed: the currency check on new options, and the fixed owner scope.
+- Open (low), for B7 or later:
+  - linking needs only MENU_EDIT, so a user can attach a group that already has priced options (as planned);
+  - group archive needs no `If-Match` and keeps its links, so B7 must skip archived groups;
+  - the group list runs several queries per group.

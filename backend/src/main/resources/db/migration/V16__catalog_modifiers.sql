@@ -91,3 +91,17 @@ begin
 end $$;
 create trigger catalog_modifier_option_group_fixed before update of group_id on catalog_modifier_option
     for each row execute function catalog_modifier_option_group_fixed();
+
+-- A group's or item's owner never changes (its links, options and overrides were checked against it).
+create function catalog_owner_fixed() returns trigger language plpgsql as $$
+begin
+    if new.merchant_id is distinct from old.merchant_id or new.owner_scope_kind is distinct from old.owner_scope_kind
+        or new.owner_scope_id is distinct from old.owner_scope_id then
+        raise exception 'a catalog owner scope cannot change';
+    end if;
+    return new;
+end $$;
+create trigger catalog_modifier_group_owner_fixed before update on catalog_modifier_group
+    for each row execute function catalog_owner_fixed();
+create trigger catalog_item_owner_fixed before update on catalog_item
+    for each row execute function catalog_owner_fixed();

@@ -40,6 +40,13 @@ describe('splitTicket (a tall ticket continues in the next rail column)', () => 
     expect(ids(splitTicket({ lines: [line('a'), tall, line('b')] }, 2))).toEqual([['a'], ['t'], ['b']]);
   });
 
+  // Audit: the allergen row alone used to make an empty first card, with the line pushed to a second column.
+  it('never leaves the first part empty when its first line is tall', () => {
+    const allergens = [{ code: 'NUT', label: 'Nuts' }];
+    const tall = line('t', { modifiers: ['x'], note: 'n' });
+    expect(ids(splitTicket({ allergens, lines: [tall, line('b')] }, 3))).toEqual([['t'], ['b']]);
+  });
+
   it('gives an empty ticket one empty part, so its header and Bump still show', () => {
     expect(splitTicket({ lines: [] }, 4)).toEqual([[]]);
   });

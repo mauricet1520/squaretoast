@@ -547,6 +547,13 @@ items/orders/quote/accept change (`squaretoast.kitchen.load.publish`, off in int
 guest-facing quote and pause; capacity is set in the database until the back office has admin auth. Not built: the
 plan's per-station `{open, late, avgCookS}` in the topic (K10 has the cook-time data).
 
+**K10 built 2026-11-30** (local only). Pure `domain.kitchen.SpeedStats` (count, avg rounded half up, nearest-rank
+p50/p90, late at or past the location's K1 late time; whole seconds, no floating point) and `Daypart` (05–11 breakfast,
+11–16 lunch, 16–22 dinner, else late night, on the location's time zone). `kds.SpeedOfService.report(location, from,
+to)`: tickets by first fire; fire→ready uses the last READY (recall counts in full); ready→served; by daypart and channel;
+cook time per station (first COOKING to last DONE). No HTTP endpoint yet: the back-office report needs admin auth (B9).
+Hub events merge once K2b syncs them (idempotent by hub seq is K2b's job).
+
 Open questions: 1) Start K7a now while K2b waits? (done: yes) 2) For K8, should a cook be able to start a waiting item early (tap
 "Start now")? Toast allows it; the draft says yes, logged as an early start.
 

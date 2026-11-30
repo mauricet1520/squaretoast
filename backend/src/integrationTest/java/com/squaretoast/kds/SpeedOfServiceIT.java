@@ -93,6 +93,12 @@ class SpeedOfServiceIT {
         }
     }
 
+    /** The entry, failing the test (not NullAway) when it is missing. */
+    private static SpeedStats key(Map<String, SpeedStats> m, String k) {
+        assertThat(m).containsKey(k);
+        return java.util.Objects.requireNonNull(m.get(k));
+    }
+
     private SpeedReport report() {
         return speed.report(loc, DAY, DAY.plusSeconds(86_400));
     }
@@ -130,12 +136,12 @@ class SpeedOfServiceIT {
     void byDaypartOnTheLocationsClockAndByChannel() {
         seedDay();
         SpeedReport r = report();
-        assertThat(r.byDaypart().get("LUNCH").count()).isEqualTo(1);
-        assertThat(r.byDaypart().get("DINNER").count()).isEqualTo(2);
+        assertThat(key(r.byDaypart(), "LUNCH").count()).isEqualTo(1);
+        assertThat(key(r.byDaypart(), "DINNER").count()).isEqualTo(2);
         assertThat(r.byDaypart()).doesNotContainKey("BREAKFAST");
-        assertThat(r.byChannel().get("DINE_IN").count()).isEqualTo(2);
-        assertThat(r.byChannel().get("TAKEOUT").count()).isEqualTo(1);
-        assertThat(r.byChannel().get("TAKEOUT").avgSeconds()).isEqualTo(1200);
+        assertThat(key(r.byChannel(), "DINE_IN").count()).isEqualTo(2);
+        assertThat(key(r.byChannel(), "TAKEOUT").count()).isEqualTo(1);
+        assertThat(key(r.byChannel(), "TAKEOUT").avgSeconds()).isEqualTo(1200);
     }
 
     @Test

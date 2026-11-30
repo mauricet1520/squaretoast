@@ -278,6 +278,15 @@ public final class DeviceFixture {
         return send("GET", "/kds/settings", null, token);
     }
 
+    /** K6b: this screen's own look (layout, density, contrast). */
+    public HttpResponse<String> kdsDisplay(@Nullable String token) {
+        return send("GET", "/kds/display", null, token);
+    }
+
+    public HttpResponse<String> putKdsDisplay(@Nullable String token, String json) {
+        return send("PUT", "/kds/display", json, token);
+    }
+
     public HttpResponse<String> board(@Nullable String token) {
         return send("GET", "/kds/board", null, token);
     }

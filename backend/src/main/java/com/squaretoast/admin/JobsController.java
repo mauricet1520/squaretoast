@@ -29,15 +29,16 @@ import org.springframework.web.bind.annotation.RestController;
 class JobsController {
 
     record JobBody(@Nullable String name, @Nullable Boolean tipped, @Nullable Boolean isManager,
-                   @Nullable Boolean isSupervisor, @Nullable Boolean boh, @Nullable Long defaultWageCents) {}
+                   @Nullable Boolean isSupervisor, @Nullable Boolean boh, @Nullable Long defaultWageCents,
+                   @Nullable String defaultWageCurrency) {}
 
     record JobView(UUID id, String name, boolean tipped, boolean isManager, boolean isSupervisor, boolean boh,
-                   long defaultWageCents, boolean archived, long version) {}
+                   long defaultWageCents, String defaultWageCurrency, boolean archived, long version) {}
 
     record Created(UUID id, long version) {}
 
     private static final String SELECT = """
-            select id, name, tipped, is_manager, is_supervisor, boh, default_wage_cents, archived_at is not null as archived,
+            select id, name, tipped, is_manager, is_supervisor, boh, default_wage_cents, currency, archived_at is not null as archived,
                    version from job""";
 
     private final JdbcClient db;
@@ -70,13 +71,15 @@ class JobsController {
         requireMerchantScope(admin);
         String name = name(body.name());
         long wage = wage(body.defaultWageCents() == null ? 0L : body.defaultWageCents());
+        String currency = currency(body.defaultWageCurrency(), "USD");
         UUID id = UUID.randomUUID();
         try {
             db.sql("""
-                    insert into job(id, merchant_id, name, tipped, is_manager, is_supervisor, boh, default_wage_cents)
-                    values (?, ?, ?, ?, ?, ?, ?, ?)""")
+                    insert into job(id, merchant_id, name, tipped, is_manager, is_supervisor, boh, default_wage_cents,
+                                    currency)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?)""")
                     .params(id, admin.merchantId(), name, flag(body.tipped()), flag(body.isManager()),
-                            flag(body.isSupervisor()), flag(body.boh()), wage).update();
+                            flag(body.isSupervisor()), flag(body.boh()), wage, currency).update();
         } catch (DuplicateKeyException e) {
             throw AdminDenied.conflict();
         }
@@ -94,12 +97,13 @@ class JobsController {
         JobView before = editable(admin, id, ifMatch);
         String name = body.name() == null ? before.name() : name(body.name());
         long wage = body.defaultWageCents() == null ? before.defaultWageCents() : wage(body.defaultWageCents());
+        String currency = currency(body.defaultWageCurrency(), before.defaultWageCurrency());
         try {
             db.sql("""
-                    update job set name = ?, tipped = ?, is_manager = ?, is_supervisor = ?, boh = ?, default_wage_cents = ?,
+                    update job set name = ?, tipped = ?, is_manager = ?, is_supervisor = ?, boh = ?, default_wage_cents = ?, currency = ?,
                     version = version + 1 where id = ?""")
                     .params(name, or(body.tipped(), before.tipped()), or(body.isManager(), before.isManager()),
-                            or(body.isSupervisor(), before.isSupervisor()), or(body.boh(), before.boh()), wage, id)
+                            or(body.isSupervisor(), before.isSupervisor()), or(body.boh(), before.boh()), wage, currency, id)
                     .update();
         } catch (DataIntegrityViolationException e) {
             // a live name clash, or the database's FLSA and wage-floor rules (someone in an open pool, a cash wage)
@@ -166,7 +170,7 @@ class JobsController {
     private static JobView view(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new JobView(rs.getObject("id", UUID.class), rs.getString("name"), rs.getBoolean("tipped"),
                 rs.getBoolean("is_manager"), rs.getBoolean("is_supervisor"), rs.getBoolean("boh"),
-                rs.getLong("default_wage_cents"), rs.getBoolean("archived"), rs.getLong("version"));
+                rs.getLong("default_wage_cents"), rs.getString("currency"), rs.getBoolean("archived"), rs.getLong("version"));
     }
 
     private static String name(@Nullable String raw) {
@@ -175,6 +179,18 @@ class JobsController {
             throw AdminDenied.unprocessable();
         }
         return n;
+    }
+
+    /** An ISO-4217 code the database knows, or 422. */
+    private String currency(@Nullable String raw, String current) {
+        if (raw == null) {
+            return current;
+        }
+        if (!raw.matches("[A-Z]{3}") || db.sql("select count(*) from currency where code = ?").params(raw).query(Long.class)
+                .single() == 0) {
+            throw AdminDenied.unprocessable();
+        }
+        return raw;
     }
 
     private static long wage(long cents) {

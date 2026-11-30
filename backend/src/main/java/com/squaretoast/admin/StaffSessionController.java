@@ -76,6 +76,9 @@ class StaffSessionController {
     ResponseEntity<SessionView> signIn(@RequestAttribute(DevicePrincipal.ATTRIBUTE) DevicePrincipal device,
                                        @RequestBody SignIn body) {
         UUID merchant = merchantOf(device.locationId());
+        // one attempt per device at a time, so parallel guesses cannot all slip in under the lock
+        db.sql("select id from device where id = ? for update").params(device.deviceId()).query(UUID.class).single();
+        purge(device.deviceId());
         long retry = lockedFor(device.deviceId());
         if (retry > 0) {
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header("Retry-After", Long.toString(retry)).build();
@@ -98,7 +101,8 @@ class StaffSessionController {
         }
         db.sql("insert into staff_pin_attempt(device_id, location_id, ok) values (?, ?, true)")
                 .params(device.deviceId(), device.locationId()).update();
-        db.sql("delete from staff_pin_attempt where device_id = ? and at < now() - interval '30 days'").params(device.deviceId()).update();
+        db.sql("update staff_session set revoked_at = now() where employee_id = ? and device_id = ? and revoked_at is null")
+                .params(found.employeeId(), device.deviceId()).update();
 
         byte[] raw = new byte[32];
         RANDOM.nextBytes(raw);
@@ -154,6 +158,12 @@ class StaffSessionController {
                         rs.getString("display_name"), rs.getObject("app_user_id", UUID.class),
                         rs.getTimestamp("expires_at").toInstant()))
                 .optional().orElse(null);
+    }
+
+    /** Drops this device's attempts and dead sessions older than 30 days; they no longer drive any lock or answer. */
+    private void purge(UUID device) {
+        db.sql("delete from staff_pin_attempt where device_id = ? and at < now() - interval '30 days'").params(device).update();
+        db.sql("delete from staff_session where device_id = ? and expires_at < now() - interval '30 days'").params(device).update();
     }
 
     /** Records a wrong PIN; audits the device lock when this one causes it, and a store-wide burst once per window. */

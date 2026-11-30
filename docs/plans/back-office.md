@@ -113,7 +113,7 @@ Order: B1–B3 first (no admin route ships without auth, scope, audit). Then cat
 - **Two principal types, never mixed.** Device bearer tokens stay on device routes; admin routes take only a session cookie (`HttpOnly; Secure; SameSite=Strict`, short idle timeout, rotation on login). `AdminAuthFilter` is deny-by-default like `DeviceAuthFilter`.
 - **CSRF**: SameSite=Strict plus a double-submit token on all non-GET admin calls.
 - **Passwords**: Argon2id; generic error; per-IP and per-account rate limits; MFA required for `OWNER` and anyone with `PRICE_EDIT`, `TIPS_MANAGE` or `STAFF_MANAGE`.
-- **PINs** are hashed (Argon2id, per-location salt), lock after 5 bad tries, are never logged, and are only valid on an enrolled device at the same location.
+- **PINs** (changed in B9, §15) are 6 server-made digits stored as a keyed HMAC (HKDF per merchant from `squaretoast.pin.key`), not Argon2id: a million values fall to any offline guess, so the secret key is the wall. Five wrong PINs lock the device for 15 minutes; PINs are never logged and work only on an enrolled device at a store where the person holds a job.
 - **Tenant isolation**: every query filters on `merchant_id` taken from the session, never from the request. Resolve the target location first, then check the permission for that location's scope. Unknown or foreign ids return 404, not 403, so ids do not leak. Add Postgres row-level security on `merchant_id` as a second wall (open question Q4).
 - **Least privilege**: a user cannot grant a permission or scope they do not hold. Owner removal needs a second owner.
 - **FLSA in the database**: keep the `tip_pool_member` checks; add a check that a contributor-only manager row can never get a payout share. The UI never offers managers, supervisors or 20%+ active owners as recipients [L1][L2].
@@ -601,3 +601,14 @@ Open questions for the owner:
 6. Sign-in by PIN alone, as now drafted (fast, like Toast), or "tap your name, then PIN", which allows a per-person lock but is slower at a rush? (Draft: PIN alone; approvals ask again with a per-person lock.)
 7. New `WAGE_EDIT` permission so wages are not visible to everyone with `STAFF_MANAGE`? (Draft: yes, on OWNER, GROUP_ADMIN and GM.)
 5. Migration numbers: kds-ops holds `V12`, `V13` and also `V14__kitchen_flags`, which clashes with this branch's `V14__location_group_names`. Renumber all three on kds-ops to after `V19` before it merges? (Draft: yes.)
+
+### B9 as built (audit 2026-11-29, fixes 2026-11-30)
+- Built as planned in V19; the audit found no high issues. Fixes, RED-first, in V20 and the controllers:
+  - sign-in locks the device row first, so parallel wrong PINs cannot slip past the 5-try lock;
+  - a new sign-in ends the same person's earlier session on that device;
+  - old attempts and long-dead sessions (30 days) are purged on every attempt, not only after a good PIN;
+  - triggers keep sessions and attempts inside one business (device at that store, person in that business);
+  - one open assignment per person, job and store (a second is a wage change: 409);
+  - archive clears the linked back-office user and writes an `EMPLOYEE_JOB_ENDED` row per job;
+  - a job's default wage carries its currency (`job.currency`, API `defaultWageCurrency`); using it at a store in another currency is 422.
+- Still open: `squaretoast.pin.require-key=true` must be set in production config (like MFA); `appUserId` cannot be unlinked by PATCH yet (only archive clears it); a job's default wage of 0 means a caller without WAGE_EDIT cannot add that job (the floor check refuses it, by design); kds-ops migrations must be renumbered after V20 before that branch merges.

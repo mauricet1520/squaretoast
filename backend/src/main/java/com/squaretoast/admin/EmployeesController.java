@@ -65,7 +65,7 @@ class EmployeesController {
     private record Assignment(UUID id, UUID employeeId, UUID jobId, String jobName, boolean tipped, UUID locationId,
                               long wageCents, String currency, boolean wageNeedsReview, boolean ended, long version) {}
 
-    private record JobRow(UUID id, boolean tipped, long defaultWageCents, boolean archived) {}
+    private record JobRow(UUID id, boolean tipped, long defaultWageCents, String defaultWageCurrency, boolean archived) {}
 
     /** What the caller holds, worked out once per request. */
     private final class Caller {
@@ -256,9 +256,14 @@ class EmployeesController {
         } catch (DataIntegrityViolationException e) {
             throw AdminDenied.conflict(); // in an open tip pool
         }
-        db.sql("update employee set archived_at = now(), pin_hmac = null, pin_key_id = null, version = version + 1 where id = ?")
-                .params(id).update();
+        db.sql("""
+                update employee set archived_at = now(), pin_hmac = null, pin_key_id = null, app_user_id = null,
+                version = version + 1 where id = ?""").params(id).update();
         revokeSessions(id, null);
+        for (Assignment a : jobs) {
+            audit.record(new AuditLog.Entry(admin.merchantId(), a.locationId(), c.actor(), null, "EMPLOYEE_JOB_ENDED",
+                    "employee_job", a.id(), Map.of("ended", false), Map.of("ended", true)));
+        }
         audit.record(new AuditLog.Entry(admin.merchantId(), null, c.actor(), null, "EMPLOYEE_ARCHIVED", "employee", id,
                 Map.of("archived", false), Map.of("archived", true)));
         return ResponseEntity.ok().build();
@@ -388,6 +393,10 @@ class EmployeesController {
             throw AdminDenied.forbidden();
         }
         JobRow job = liveJob(c.admin, jobId);
+        if (wageCents == null && !job.defaultWageCurrency().equals(
+                db.sql("select currency from location where id = ?").params(store).query(String.class).single())) {
+            throw AdminDenied.unprocessable(); // the job's default is in another currency; give a wage in this store's
+        }
         long wage = wageCents == null ? job.defaultWageCents() : wageCents;
         requireFloor(store, job.tipped(), wage);
         UUID id = UUID.randomUUID();
@@ -487,10 +496,11 @@ class EmployeesController {
     }
 
     private JobRow jobRow(AdminPrincipal admin, UUID job) {
-        return db.sql("select id, tipped, default_wage_cents, archived_at is not null as archived from job where id = ? and merchant_id = ?")
+        return db.sql("select id, tipped, default_wage_cents, currency, archived_at is not null as archived from job"
+                        + " where id = ? and merchant_id = ?")
                 .params(job, admin.merchantId())
                 .query((rs, n) -> new JobRow(rs.getObject("id", UUID.class), rs.getBoolean("tipped"),
-                        rs.getLong("default_wage_cents"), rs.getBoolean("archived")))
+                        rs.getLong("default_wage_cents"), rs.getString("currency"), rs.getBoolean("archived")))
                 .optional().orElseThrow(AdminDenied::unprocessable);
     }
 

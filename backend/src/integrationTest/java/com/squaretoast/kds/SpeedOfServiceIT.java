@@ -84,7 +84,8 @@ class SpeedOfServiceIT {
         UUID task = (UUID) d.row("select t.id from kitchen_task t join order_line l on l.id = t.order_line_id where l.course_id = ?",
                 course).values().iterator().next();
         m.exec("insert into kitchen_task_event(task_id, from_state, to_state, at) values (?, 'WAITING', 'COOKING', ?)", task, Timestamp.from(fire));
-        m.exec("insert into kitchen_task_event(task_id, from_state, to_state, at) values (?, 'COOKING', 'DONE', ?)",
+        // A station bump, as KitchenTasks writes it (audit: expo or course bumps are not station cook time).
+        m.exec("insert into kitchen_task_event(task_id, from_state, to_state, at, by_station) values (?, 'COOKING', 'DONE', ?, true)",
                 task, Timestamp.from(fire.plusSeconds(cookS)));
         m.exec("update kitchen_task set state = 'DONE' where id = ?", task);
         transition(course, "FIRE", "READY", fire.plusSeconds(readyS));
@@ -159,6 +160,45 @@ class SpeedOfServiceIT {
         seedDay();
         m.exec("insert into kds_alert_policy(location_id, station_id, warn_after_s, late_after_s) values (?, null, 300, 600)", loc);
         assertThat(report().fireToReady().late()).isEqualTo(2);
+    }
+
+    // ---- Audit (K10) ----
+
+    @Test
+    void aVoidedTicketIsLeftOut() {
+        seedDay();
+        UUID voided = order(pos, loc, burger);
+        history(voided, LUNCH, 100, 200, null);
+        m.exec("update orders set status = 'VOID' where id = (select order_id from course where id = ?)", voided);
+        assertThat(report().fireToReady().count()).isEqualTo(3);
+        assertThat(report().stations().get(0).cook().count()).isEqualTo(3);
+    }
+
+    @Test
+    void anItemFinishedByExpoOrTheCourseIsNotStationCookTime() {
+        seedDay();
+        UUID expo = order(pos, loc, burger);
+        m.exec("update course set fired_at = ? where id = ?", Timestamp.from(LUNCH), expo);
+        transition(expo, "HOLD", "FIRE", LUNCH);
+        UUID task = (UUID) d.row("select t.id from kitchen_task t join order_line l on l.id = t.order_line_id where l.course_id = ?",
+                expo).values().iterator().next();
+        m.exec("insert into kitchen_task_event(task_id, from_state, to_state, at) values (?, 'WAITING', 'COOKING', ?)", task, Timestamp.from(LUNCH));
+        m.exec("insert into kitchen_task_event(task_id, from_state, to_state, at) values (?, 'COOKING', 'DONE', ?)",
+                task, Timestamp.from(LUNCH.plusSeconds(5000))); // expo bumped the whole course: not by the station
+        m.exec("update kitchen_task set state = 'DONE' where id = ?", task);
+        transition(expo, "FIRE", "READY", LUNCH.plusSeconds(5000));
+
+        assertThat(report().fireToReady().count()).isEqualTo(4); // the ticket still counts
+        assertThat(report().stations().get(0).cook().count()).isEqualTo(3); // the station's time does not
+    }
+
+    @Test
+    void aStationsOwnLateTimeIsUsedForItsCookTime() {
+        seedDay();
+        UUID grill = (UUID) d.row("select id from kds_station where location_id = ? and name = 'Grill'", loc).values().iterator().next();
+        m.exec("insert into kds_alert_policy(location_id, station_id, warn_after_s, late_after_s) values (?, ?, 200, 400)", loc, grill);
+        assertThat(report().stations().get(0).cook().late()).isEqualTo(2); // 400 and 800; 200 is not late
+        assertThat(report().fireToReady().late()).isEqualTo(1);           // tickets keep the location's 15 minutes
     }
 
     @Test

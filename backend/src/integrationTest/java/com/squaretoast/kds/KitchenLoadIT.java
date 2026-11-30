@@ -133,6 +133,46 @@ class KitchenLoadIT {
         assertThat(load().get("openItems").asInt()).isZero();
     }
 
+    // ---- Audit (K9) ----
+
+    @Test
+    void aVoidedOrderIsNotLoad() {
+        d.transition(kds.token(), mains, "FIRE", "HOLD");
+        m.exec("update orders set status = 'VOID' where id = ?", order);
+        assertThat(load().get("openItems").asInt()).isZero();
+    }
+
+    @Test
+    void aLineGoingToTwoStationsCountsOnce() {
+        UUID second = UUID.randomUUID();
+        UUID course = UUID.randomUUID();
+        d.route(burger, d.station(loc, "Pass"));
+        place(pos, second, loc, Map.of(1, course), List.of(new Line(burger, 1, 1, 2, 1500)));
+        d.transition(kds.token(), course, "FIRE", "HOLD");
+        assertThat(load().get("openItems").asInt()).isEqualTo(2);
+    }
+
+    @Test
+    void aKitchenThatGoesIdleIsToldOnceThenForgotten() throws Exception {
+        publisher.publishChanged();
+        try (SseClient stream = SseClient.open(d.kdsStreamUrl(d.streamTicket(kds.token()), null), null)) {
+            d.transition(kds.token(), mains, "FIRE", "HOLD");
+            stream.next(WAIT);
+            publisher.publishChanged();
+            assertThat(stream.next(WAIT).data().get("openItems").asInt()).isEqualTo(3);
+
+            d.transition(kds.token(), mains, "BUMP", "FIRED");
+            stream.next(WAIT); // the course event
+            publisher.publishChanged();
+            SseClient.Event idle = stream.next(WAIT);
+            assertThat(idle.name()).isEqualTo("kitchen");
+            assertThat(idle.data().get("openItems").asInt()).isZero();
+
+            publisher.publishChanged();
+            assertThat(stream.poll(Duration.ofMillis(300))).isNull();
+        }
+    }
+
     @Test
     void theLoadNeedsADeviceToken() {
         assertThat(d.kitchenLoad(null).statusCode()).isEqualTo(401);

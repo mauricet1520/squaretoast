@@ -27,14 +27,19 @@ class EscPosTest {
     private val boldOff = arrayOf(0x1B, 0x45, 0x00)
     private fun sep(width: Int) = "-".repeat(width)
 
-    /** Lines of text only, for layout checks: ESC/GS commands are 3 bytes, the cut (GS V) is 4. */
+    /** Lines of text only, for layout checks: ESC/GS commands are 3 bytes, except initialise (ESC @) 2 and cut (GS V) 4. */
     private fun text(b: ByteArray): List<String> {
         val out = StringBuilder()
         var i = 0
         while (i < b.size) {
             val c = b[i].toInt() and 0xFF
             if (c == 0x1B || c == 0x1D) {
-                i += if (c == 0x1D && i + 1 < b.size && b[i + 1].toInt() == 0x56) 4 else 3
+                val next = if (i + 1 < b.size) b[i + 1].toInt() else -1
+                i += when {
+                    c == 0x1B && next == 0x40 -> 2
+                    c == 0x1D && next == 0x56 -> 4
+                    else -> 3
+                }
             } else {
                 out.append(c.toChar())
                 i++

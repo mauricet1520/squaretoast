@@ -78,12 +78,12 @@ class TimeEntriesController {
                       @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable Long regularRateCents,
                       @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable Long totalCents) {}
 
-    record Week(LocalDate weekStart, String timezone, List<PersonWeek> people) {}
+    record Week(LocalDate weekStart, String timezone, String currency, List<PersonWeek> people) {}
 
     private record Row(UUID id, UUID employeeId, String displayName, UUID assignmentId, UUID jobId, String jobName,
                        UUID locationId, Instant clockIn, @Nullable Instant clockOut, String source, boolean needsReview,
-                       @Nullable String reviewReason, boolean voided, long wageCents, boolean tipped, long minWageCents,
-                       boolean exempt, long version) {}
+                       @Nullable String reviewReason, boolean voided, long wageCents, String currency, boolean tipped,
+                       long minWageCents, boolean exempt, long version) {}
 
     private record Brk(UUID entryId, Instant startedAt, @Nullable Instant endedAt, boolean declaredUnpaid) {
 
@@ -103,7 +103,7 @@ class TimeEntriesController {
     private static final String ROW = """
             select t.id, t.employee_id, e.display_name, t.employee_job_id, a.job_id, j.name as job_name, t.location_id,
                    t.clock_in, t.clock_out, t.source, t.needs_review, t.review_reason, t.voided_at is not null as voided,
-                   t.wage_cents, t.tipped, t.min_wage_cents, t.overtime_exempt, t.version
+                   t.wage_cents, t.currency, t.tipped, t.min_wage_cents, t.overtime_exempt, t.version
             from time_entry t join employee e on e.id = t.employee_id join employee_job a on a.id = t.employee_job_id
             join job j on j.id = a.job_id""";
 
@@ -157,7 +157,9 @@ class TimeEntriesController {
 
     @GetMapping(path = "/admin/time-entries", version = "1")
     List<EntryView> list(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin, @RequestParam UUID location,
-                         @RequestParam String from, @RequestParam String to) {
+                         @RequestParam String from, @RequestParam String to,
+                         @RequestParam(required = false) @Nullable UUID employee,
+                         @RequestParam(required = false) @Nullable Boolean needsReview) {
         Caller c = new Caller(admin);
         c.requireVisible(location);
         Set<Permission> held = c.at(location);
@@ -174,6 +176,9 @@ class TimeEntriesController {
         Instant now = now();
         List<EntryView> out = new ArrayList<>();
         for (Row r : rows) {
+            if (employee != null && !employee.equals(r.employeeId())) {
+                continue;
+            }
             List<Brk> bs = breaks.getOrDefault(r.id(), List.of());
             String reason = r.reviewReason();
             boolean review = r.needsReview();
@@ -183,6 +188,9 @@ class TimeEntriesController {
             } else if (bs.stream().anyMatch(Brk::doubtful)) {
                 review = true;
                 reason = reason == null ? "break between 20 and 30 minutes" : reason;
+            }
+            if (needsReview != null && needsReview != review) {
+                continue;
             }
             Instant until = r.clockOut() == null ? now : r.clockOut();
             long worked = Math.max(0, paidSeconds(r.clockIn(), until, bs));
@@ -424,7 +432,10 @@ class TimeEntriesController {
                 all += secs;
                 stores.add(r.locationId());
                 if (!r.exempt()) {
-                    worked.add(new RegularRateCalculator.Worked(secs, r.wageCents(), r.tipped(), r.minWageCents()));
+                    // a tipped worker paid at or above the minimum takes no tip credit: their wage is the regular rate
+                    boolean credit = r.tipped() && r.wageCents() < r.minWageCents();
+                    worked.add(new RegularRateCalculator.Worked(secs, r.wageCents(), credit,
+                            credit ? r.minWageCents() : r.wageCents()));
                 }
             }
             Row any = mine.get(0);
@@ -437,7 +448,14 @@ class TimeEntriesController {
             people.add(new PersonWeek(any.employeeId(), any.displayName(), all, pay.overtimeSeconds(), worked.size() < mine.size(),
                     seesPay ? pay.regularRateCents() : null, seesPay ? pay.totalCents() : null));
         }
-        return new Week(first, zone.getId(), people);
+        List<String> currencies = rows.stream().map(Row::currency).distinct().toList();
+        if (currencies.size() > 1) {
+            throw AdminDenied.unprocessable(); // never add wages in two currencies
+        }
+        String currency = currencies.isEmpty()
+                ? db.sql("select currency from location where id = ?").params(location).query(String.class).single()
+                : currencies.get(0);
+        return new Week(first, zone.getId(), currency, people);
     }
 
     // ------------------------------------------------------------------------------------------------ helpers
@@ -539,8 +557,12 @@ class TimeEntriesController {
         }
     }
 
-    /** An entry of the caller's business at a store the caller can see; 404 otherwise. Locks the row. */
+    /** An entry of the caller's business at a store the caller can see; 404 otherwise. Locks the person, then the row. */
     private Row editable(Caller c, UUID id) {
+        UUID person = db.sql("select t.employee_id from time_entry t join employee e on e.id = t.employee_id"
+                        + " where t.id = ? and e.merchant_id = ?").params(id, c.admin.merchantId())
+                .query(UUID.class).optional().orElseThrow(AdminDenied::notFound);
+        lockPerson(person); // person first, then the entry: the order every punch takes, so the two never deadlock
         Row r = db.sql(ROW + " where t.id = ? and e.merchant_id = ? for update of t").params(id, c.admin.merchantId())
                 .query((rs, n) -> row(rs)).optional().orElseThrow(AdminDenied::notFound);
         c.requireVisible(r.locationId());
@@ -602,7 +624,7 @@ class TimeEntriesController {
                 rs.getObject("employee_job_id", UUID.class), rs.getObject("job_id", UUID.class), rs.getString("job_name"),
                 rs.getObject("location_id", UUID.class), rs.getTimestamp("clock_in").toInstant(),
                 out == null ? null : out.toInstant(), rs.getString("source"), rs.getBoolean("needs_review"),
-                rs.getString("review_reason"), rs.getBoolean("voided"), rs.getLong("wage_cents"), rs.getBoolean("tipped"),
+                rs.getString("review_reason"), rs.getBoolean("voided"), rs.getLong("wage_cents"), rs.getString("currency"), rs.getBoolean("tipped"),
                 rs.getLong("min_wage_cents"), rs.getBoolean("overtime_exempt"), rs.getLong("version"));
     }
 }

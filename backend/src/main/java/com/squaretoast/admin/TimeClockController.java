@@ -54,6 +54,7 @@ class TimeClockController {
     private static final Duration SESSION_SLACK = Duration.ofMinutes(15);
     private static final Duration FUTURE_SLACK = Duration.ofMinutes(2);
     private static final Duration QUEUE_GAP = Duration.ofMinutes(5);
+    private static final Duration MAX_OFFLINE_AGE = Duration.ofHours(12);
 
     private final JdbcClient db;
     private final StaffSessions sessions;
@@ -126,7 +127,7 @@ class TimeClockController {
         }
         UUID person = s.employeeId();
         lockPerson(person);
-        byte[] hash = StaffSessions.sha256("LIVE|" + kind + "|" + body.jobId());
+        byte[] hash = StaffSessions.sha256("LIVE|" + person + "|" + kind + "|" + body.jobId());
         Stored prior = stored(device.deviceId(), client);
         if (prior != null) {
             if (prior.kind() != kind || !prior.hash().equals(HexFormat.of().formatHex(hash)) || prior.entry() == null) {
@@ -153,6 +154,11 @@ class TimeClockController {
                     throw AdminDenied.conflict();
                 }
                 clockOut(open.id(), now);
+                if (locked(device.locationId(), open.clockIn())) {
+                    // the worker may still leave; a manager must look, since the period is closed
+                    db.sql("update time_entry set needs_review = true, review_reason = 'pay period locked' where id = ?")
+                            .params(open.id()).update();
+                }
                 entry = open.id();
             }
             case BREAK_START -> {
@@ -269,6 +275,9 @@ class TimeClockController {
         if (reason == null && Duration.between(at, queued).abs().compareTo(QUEUE_GAP) > 0) {
             reason = "queued long after the punch time";
         }
+        if (reason == null && Duration.between(at, now).compareTo(MAX_OFFLINE_AGE) > 0) {
+            reason = "held offline longer than a shift"; // both device times are the client's word; age is the server's
+        }
         boolean review = reason != null;
         if (applied && review && entry != null) {
             db.sql("update time_entry set needs_review = true, review_reason = ? where id = ?").params(Arrays.asList(reason, entry)).update();
@@ -340,7 +349,7 @@ class TimeClockController {
     private boolean overlapsClosedEntry(UUID person, Instant at) {
         return db.sql("""
                 select count(*) from time_entry where employee_id = ? and voided_at is null and clock_out is not null
-                and ? >= clock_in and ? < clock_out""").params(person, Timestamp.from(at), Timestamp.from(at))
+                and clock_out > ?""").params(person, Timestamp.from(at))
                 .query(Long.class).single() > 0;
     }
 

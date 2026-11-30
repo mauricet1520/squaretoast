@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Ticket } from './board';
-import { PAGE_SIZE, bumpFor, dropBump, keyCommand, onPage, pageFrom, pushBump, reselect, takeRecall, type BumpEntry } from './keys';
+import { PAGE_SIZE, afterBump, bumpFor, dropBump, keyCommand, onPage, pageFrom, pushBump, reselect, takeRecall, type BumpEntry } from './keys';
 
 const plain = { tagName: 'BODY', isContentEditable: false };
 const key = (k: string, mods: Partial<{ ctrlKey: boolean; altKey: boolean; metaKey: boolean }> = {}) =>
@@ -126,6 +126,19 @@ describe('reselect (selection follows the ticket, not the position)', () => {
 
   it('keeps the ticket when it was not on the page to begin with', () => {
     expect(reselect(twelve, c3ToEnd, 'c3', 9)).toBe('c3');
+  });
+});
+
+// Browser check: a fast Enter, Enter hit the same ticket twice (409) before its event arrived.
+describe('afterBump (Enter moves the selection on at once)', () => {
+  it('selects the next ticket, or the one before when the last is bumped', () => {
+    expect(afterBump(['a', 'b', 'c'], 'b')).toBe('c');
+    expect(afterBump(['a', 'b', 'c'], 'c')).toBe('b');
+  });
+
+  it('selects nothing when the bumped ticket was the only one or is not listed', () => {
+    expect(afterBump(['a'], 'a')).toBeNull();
+    expect(afterBump(['a', 'b'], 'x')).toBeNull();
   });
 });
 

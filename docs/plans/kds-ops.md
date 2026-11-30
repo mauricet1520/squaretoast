@@ -535,6 +535,18 @@ locked`) starts the rest and publishes the ticket. Hold pauses, refire and recal
 waiting items too. Tickets carry `tasks[].startsAt`; the KDS greys a waiting item with "Starts in m:ss". Not built:
 "Start now" for a waiting item (open question 2), and a back-office field to set `prep_s` (set in the database for now).
 
+**Prep-time field parked 2026-11-30:** there is no manager / back-office login on this branch (device tokens only;
+admin auth is B9 on slice-15/admin-auth). A device-token PUT would let any KDS or POS change menu prep times, so the
+field goes on top of B9's admin auth (or to the back-office session).
+
+**K9 built 2026-11-30** (local only). V26 `kitchen_capacity(items_per_15m, orders_per_15m, base_quote_min=15)`. Pure
+`domain.kitchen.KitchenLoad`: every full 15-min bucket of fired, not-done work (items by qty, or orders, whichever is
+stricter) adds 15 min to the quote and moves `delayUntil` 15 min out; no capacity = always accept at the base quote.
+`GET /api/v1/kitchen/load` (device token) and a `kitchen` SSE topic (staff streams only), published every 5 s only when
+items/orders/quote/accept change (`squaretoast.kitchen.load.publish`, off in integration tests). Guest-online owns the
+guest-facing quote and pause; capacity is set in the database until the back office has admin auth. Not built: the
+plan's per-station `{open, late, avgCookS}` in the topic (K10 has the cook-time data).
+
 Open questions: 1) Start K7a now while K2b waits? (done: yes) 2) For K8, should a cook be able to start a waiting item early (tap
 "Start now")? Toast allows it; the draft says yes, logged as an early start.
 

@@ -39,7 +39,7 @@ class KitchenLoadService {
                     select distinct l.id, l.qty, l.order_id
                     from kitchen_task t join order_line l on l.id = t.order_line_id
                     join course c on c.id = l.course_id join orders o on o.id = l.order_id
-                    where o.location_id = ? and c.state in ('FIRE', 'PREPPING') and t.state <> 'DONE') x""")
+                    where o.location_id = ? and o.status <> 'VOID' and c.state in ('FIRE', 'PREPPING') and t.state <> 'DONE') x""")
                 .params(location)
                 .query((rs, n) -> new int[] {rs.getInt(1), rs.getInt(2)})
                 .single();
@@ -56,7 +56,7 @@ class KitchenLoadService {
                 select distinct o.location_id
                 from kitchen_task t join order_line l on l.id = t.order_line_id
                 join course c on c.id = l.course_id join orders o on o.id = l.order_id
-                where c.state in ('FIRE', 'PREPPING') and t.state <> 'DONE'""")
+                where o.status <> 'VOID' and c.state in ('FIRE', 'PREPPING') and t.state <> 'DONE'""")
                 .query(UUID.class).list();
     }
 }

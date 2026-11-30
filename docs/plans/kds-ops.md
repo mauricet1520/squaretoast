@@ -554,6 +554,12 @@ to)`: tickets by first fire; fire→ready uses the last READY (recall counts in 
 cook time per station (first COOKING to last DONE). No HTTP endpoint yet: the back-office report needs admin auth (B9).
 Hub events merge once K2b syncs them (idempotent by hub seq is K2b's job).
 
+**K9/K10 audit fixed:** voided orders left out of load and speed; V27 adds `kitchen_task_event.by_station` (station
+cook time counts only tasks whose last finish was the station's own bump, not expo or the course) and indexes on
+`course_transition(course_id, to_state, at)`, `orders(location_id)`, `course(fired_at)`; per-station late time for cook
+stats; a passed `delayUntil` is republished. Known: the 5 s publisher runs one load query per busy location per
+instance (fine now; a grouped query or leader lock when locations grow).
+
 Open questions: 1) Start K7a now while K2b waits? (done: yes) 2) For K8, should a cook be able to start a waiting item early (tap
 "Start now")? Toast allows it; the draft says yes, logged as an early start.
 

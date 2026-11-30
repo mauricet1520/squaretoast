@@ -54,8 +54,8 @@ class KitchenTasks {
                     where k.id = t.id and l.course_id = :course and t.state in (:from)
                       and (cast(:station as uuid) is null or t.station_id = cast(:station as uuid))
                     returning k.id, t.state as from_state)
-                insert into kitchen_task_event (task_id, from_state, to_state, device_id)
-                select id, from_state, :to, cast(:device as uuid) from moved""")
+                insert into kitchen_task_event (task_id, from_state, to_state, device_id, by_station)
+                select id, from_state, :to, cast(:device as uuid), cast(:station as uuid) is not null from moved""")
                 .param("to", to).param("course", courseId).param("from", from)
                 .param("station", station).param("device", device)
                 .update();

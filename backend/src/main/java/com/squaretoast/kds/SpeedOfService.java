@@ -51,7 +51,7 @@ public class SpeedOfService {
                 from course c join orders o on o.id = c.order_id join location l on l.id = o.location_id
                 join lateral (select max(x.at) as ready_at from course_transition x
                               where x.course_id = c.id and x.to_state = 'READY') r on true
-                where o.location_id = ? and c.fired_at >= ? and c.fired_at < ?
+                where o.location_id = ? and o.status <> 'VOID' and c.fired_at >= ? and c.fired_at < ?
                   and c.state in ('READY', 'SERVED') and r.ready_at is not null""")
                 .params(location, f, t)
                 .query((rs, n) -> new Ticket(Math.max(0, rs.getLong("secs")), rs.getObject("local_fire", LocalTime.class),
@@ -65,23 +65,24 @@ public class SpeedOfService {
                               where x.course_id = c.id and x.to_state = 'SERVED') s on true
                 join lateral (select max(x.at) as ready_at from course_transition x
                               where x.course_id = c.id and x.to_state = 'READY' and x.at <= s.served_at) r on true
-                where o.location_id = ? and c.fired_at >= ? and c.fired_at < ?
+                where o.location_id = ? and o.status <> 'VOID' and c.fired_at >= ? and c.fired_at < ?
                   and s.served_at is not null and r.ready_at is not null""")
                 .params(location, f, t)
                 .query((rs, n) -> Math.max(0L, rs.getLong(1)))
                 .list();
 
         Map<String, List<Long>> cook = new TreeMap<>();
+        // Only work the station finished itself: the task's last DONE must be a station bump, not expo or the course.
         db.sql("""
-                select s.name, floor(extract(epoch from
-                           max(e.at) filter (where e.to_state = 'DONE') - min(e.at) filter (where e.to_state = 'COOKING')))::bigint
+                select s.name, floor(extract(epoch from dn.at - ck.at))::bigint
                 from kitchen_task k join kds_station s on s.id = k.station_id join order_line l on l.id = k.order_line_id
                 join course c on c.id = l.course_id join orders o on o.id = c.order_id
-                join kitchen_task_event e on e.task_id = k.id
-                where o.location_id = ? and c.fired_at >= ? and c.fired_at < ? and k.state = 'DONE'
-                group by k.id, s.name
-                having min(e.at) filter (where e.to_state = 'COOKING') is not null
-                   and max(e.at) filter (where e.to_state = 'DONE') is not null""")
+                join lateral (select min(e.at) as at from kitchen_task_event e
+                              where e.task_id = k.id and e.to_state = 'COOKING') ck on true
+                join lateral (select e.at, e.by_station from kitchen_task_event e
+                              where e.task_id = k.id and e.to_state = 'DONE' order by e.at desc, e.seq desc limit 1) dn on true
+                where o.location_id = ? and o.status <> 'VOID' and c.fired_at >= ? and c.fired_at < ?
+                  and k.state = 'DONE' and dn.by_station and ck.at is not null""")
                 .params(location, f, t)
                 .query((rs, n) -> cook.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(Math.max(0L, rs.getLong(2))))
                 .list();
@@ -96,8 +97,20 @@ public class SpeedOfService {
         dayparts.forEach((p, v) -> byDaypart.put(p.name(), SpeedStats.of(v, late)));
         Map<String, SpeedStats> byChannel = new LinkedHashMap<>();
         channels.forEach((c, v) -> byChannel.put(c, SpeedStats.of(v, late)));
+        // Each station's own late time (K1), as its screen uses; the location's otherwise.
+        Map<String, Long> stationLate = new TreeMap<>();
+        db.sql("""
+                select s.name, p.late_after_s from kds_alert_policy p join kds_station s on s.id = p.station_id
+                where p.location_id = ? and s.location_id = p.location_id""")
+                .params(location)
+                .query((rs, n) -> {
+                    stationLate.put(rs.getString(1), rs.getLong(2));
+                    return n;
+                })
+                .list();
         List<StationSpeed> stations = cook.entrySet().stream()
-                .map(e -> new StationSpeed(e.getKey(), SpeedStats.of(e.getValue(), late))).toList();
+                .map(e -> new StationSpeed(e.getKey(), SpeedStats.of(e.getValue(), stationLate.getOrDefault(e.getKey(), late))))
+                .toList();
 
         return new SpeedReport(SpeedStats.of(tickets.stream().map(Ticket::fireToReady).toList(), late),
                 SpeedStats.of(served, late), byDaypart, byChannel, stations);

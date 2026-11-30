@@ -277,11 +277,11 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
   // K6a: when tickets come and go, the selection stays on its ticket (or the one now in its place).
   const ids = tickets.map((t) => t.courseId);
   const idsKey = ids.join(',');
+  const start = pageFrom(pageStart, 0, tickets.length);
   useEffect(() => {
-    setSelected((s) => reselect(shownIdsRef.current, ids, s));
+    setSelected((s) => reselect(shownIdsRef.current, ids, s, start));
     shownIdsRef.current = ids;
   }, [idsKey]);
-  const start = pageFrom(pageStart, 0, tickets.length);
   const cloud = mode.kind === 'cloud';
 
   /** Every bump, by button or key, goes on this screen's recall stack. */

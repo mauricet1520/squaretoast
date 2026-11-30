@@ -55,10 +55,14 @@ export function keyCommand(e: KeyLike, target: TargetLike): KeyCommand | null {
 
 /**
  * The selection after the board changed: the same ticket if it is still there, else the ticket now at its old
- * position (or the new last one), so a bump never sends the cursor back to the first ticket.
+ * position (or the new last one), so a bump never sends the cursor back to the first ticket. With the page's
+ * {@code start}, a ticket that moves off the page (bumped to READY, it sorts to the end) also hands the selection
+ * to the ticket now in its place, so Enter, Enter bumps one ticket after another.
  */
-export function reselect(before: readonly string[], after: readonly string[], selected: string | null): string | null {
-  if (selected === null || after.includes(selected)) return selected;
+export function reselect(before: readonly string[], after: readonly string[], selected: string | null, start?: number): string | null {
+  if (selected === null) return null;
+  const leftPage = start !== undefined && onPage(before, selected, start) && !onPage(after, selected, start);
+  if (after.includes(selected) && !leftPage) return selected;
   if (after.length === 0) return null;
   const was = before.indexOf(selected);
   return after[Math.min(Math.max(was, 0), after.length - 1)] ?? null;

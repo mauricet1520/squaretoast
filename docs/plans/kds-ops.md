@@ -483,7 +483,7 @@ once. The selection ring is wider so it shows over a late ticket's red outline. 
 inline styles are blocked by index.html's CSP (`style-src 'self'`), so check styling with `vite build` + `vite preview`.
 
 **K6b built 2026-11-30** (user's go-ahead; server-stored as drafted). Endpoint is `GET/PUT /api/v1/kds/display`, not
-`/kds/settings` as drafted: that path already serves the K1 timers. Migration V24 `kds_device_display` (no row = GRID, M,
+`/kds/settings` as drafted: that path already serves the K1 timers. Migration V34 `kds_device_display` (no row = GRID, M,
 normal contrast, version 0; PUT with the stored version, 409 STALE_VERSION otherwise). Web: a Display panel (Grid/Rail,
 Small/Medium/Large, High contrast); density sets the root font size so every rem scales; 64 px buttons on the kitchen
 screen; high contrast is a token set (black/white/yellow). Rail columns are top-aligned at natural height, and a ticket
@@ -528,7 +528,7 @@ never split from its number, one `?` per emoji. Known nit: quotes inside a note 
 build note: in this deep worktree `:web-kds-qr:npmCi`/`webBuild` fail on Windows path length; Android checks ran with
 `-x :web-kds-qr:npmCi -x :web-kds-qr:webBuild` and a freshly built `web-kds-qr/dist` (gitignored) copied in.
 
-**K8 built 2026-11-30** (Session Manager's go-ahead; local only). Migration V25 (`menu_item.prep_s`,
+**K8 built 2026-11-30** (Session Manager's go-ahead; local only). Migration V35 (`menu_item.prep_s`,
 `kitchen_task.fire_at`). On a course's first fire each task gets `fire_at = fired_at + (max prep − own prep)` (null
 prep = start now); only due tasks start; `KitchenRelease` (`@Scheduled` every 1 s, per course under `for update skip
 locked`) starts the rest and publishes the ticket. Hold pauses, refire and recall keep `fire_at`; expo bump finishes
@@ -539,7 +539,7 @@ waiting items too. Tickets carry `tasks[].startsAt`; the KDS greys a waiting ite
 admin auth is B9 on slice-15/admin-auth). A device-token PUT would let any KDS or POS change menu prep times, so the
 field goes on top of B9's admin auth (or to the back-office session).
 
-**K9 built 2026-11-30** (local only). V26 `kitchen_capacity(items_per_15m, orders_per_15m, base_quote_min=15)`. Pure
+**K9 built 2026-11-30** (local only). V36 `kitchen_capacity(items_per_15m, orders_per_15m, base_quote_min=15)`. Pure
 `domain.kitchen.KitchenLoad`: every full 15-min bucket of fired, not-done work (items by qty, or orders, whichever is
 stricter) adds 15 min to the quote and moves `delayUntil` 15 min out; no capacity = always accept at the base quote.
 `GET /api/v1/kitchen/load` (device token) and a `kitchen` SSE topic (staff streams only), published every 5 s only when
@@ -554,11 +554,14 @@ to)`: tickets by first fire; fire→ready uses the last READY (recall counts in 
 cook time per station (first COOKING to last DONE). No HTTP endpoint yet: the back-office report needs admin auth (B9).
 Hub events merge once K2b syncs them (idempotent by hub seq is K2b's job).
 
-**K9/K10 audit fixed:** voided orders left out of load and speed; V27 adds `kitchen_task_event.by_station` (station
+**K9/K10 audit fixed:** voided orders left out of load and speed; V37 adds `kitchen_task_event.by_station` (station
 cook time counts only tasks whose last finish was the station's own bump, not expo or the course) and indexes on
 `course_transition(course_id, to_state, at)`, `orders(location_id)`, `course(fired_at)`; per-station late time for cook
 stats; a passed `delayUntil` is republished. Known: the 5 s publisher runs one load query per busy location per
 instance (fine now; a grouped query or leader lock when locations grow).
+
+**Migration numbers (2026-11-30):** kds-ops migrations are V31–V37 (K1 timers, K3 tasks, K4 flags, K6b display, K8 prep
+fire, K9 capacity, K9/K10 indexes), renumbered locally to sit after slice-15/admin-auth (up to V22) with room to spare.
 
 Open questions: 1) Start K7a now while K2b waits? (done: yes) 2) For K8, should a cook be able to start a waiting item early (tap
 "Start now")? Toast allows it; the draft says yes, logged as an early start.

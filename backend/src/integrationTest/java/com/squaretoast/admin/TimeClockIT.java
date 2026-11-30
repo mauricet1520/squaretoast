@@ -246,4 +246,40 @@ class TimeClockIT {
                 .params(pat, s.assignmentAt(pat, east), east, otherDevice).update()).as("a device at another store")
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
+
+    // --- B10 audit fixes ---
+
+    @Test
+    void liveOutOfLockedEntryIsFlagged() {
+        UUID entry = entryId(t.punch(eastDevice, staff, "in"));
+        a.db.sql("update time_entry set clock_in = now() - interval '3 days' where id = ?").params(entry).update();
+        String yesterday = java.time.LocalDate.now(java.time.ZoneId.of("America/New_York")).minusDays(1).toString();
+        assertThat(t.lockThrough(owner, yesterday).statusCode()).isEqualTo(200);
+        entryId(t.punch(eastDevice, staff, "out"));
+        assertThat(a.count("select count(*) from time_entry where id = ? and needs_review and clock_out is not null", entry))
+                .as("the worker can still leave, but a manager must look").isEqualTo(1);
+    }
+
+    @Test
+    void entryCannotOpenOnAnEndedJobOrArchivedPerson() {
+        UUID host = s.job(owner, "Host", 900);
+        UUID hostHere = s.assigned(owner, pat, host, east, null);
+        assertThat(s.endAssignment(owner, pat, hostHere).statusCode()).isEqualTo(200);
+        assertThatThrownBy(() -> a.db.sql("""
+                insert into time_entry(id, employee_id, employee_job_id, location_id, clock_in, source, wage_cents, currency,
+                                       tipped, min_wage_cents)
+                values (gen_random_uuid(), ?, ?, ?, now(), 'POS', 900, 'USD', false, 725)""")
+                .params(pat, hostHere, east).update()).as("the job has ended").isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void sameClientIdFromAnotherPersonIs409() {
+        UUID sam = s.employee(owner, "Sam", server, east, null);
+        String samStaff = s.staffToken(eastDevice, s.pin(owner, sam));
+        UUID client = UUID.randomUUID();
+        entryId(t.punch(eastDevice, staff, "in", client, null));
+        assertThat(t.punch(eastDevice, samStaff, "in", client, null).statusCode())
+                .as("never hand one person another's punch").isEqualTo(409);
+        assertThat(t.entries(sam)).isZero();
+    }
 }

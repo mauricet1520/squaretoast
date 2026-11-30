@@ -187,4 +187,18 @@ class OvertimeIT {
         JsonNode list = json(t.list(owner, east, weekStart, today));
         assertThat(list.get(0).get("needsReview").asBoolean()).as("open over 16 hours").isTrue();
     }
+
+    // --- B10 audit fixes ---
+
+    @Test
+    void tippedWorkerPaidAboveMinimumUsesTheirWage() {
+        a.db.sql("update location set uses_tip_credit = true where id = ?").params(east).update();
+        UUID server = s.job(owner, "Server", true, false, false, false, 213);
+        UUID sam = s.employee(owner, "Sam", server, east, 900L);
+        weekdays(sam, server, east, 9);
+        JsonNode row = t.weekRow(owner, east, "2026-11-15", sam);
+        assertThat(row.get("regularRateCents").asLong()).isEqualTo(900);
+        assertThat(row.get("totalCents").asLong()).isEqualTo(42_750);
+        assertThat(json(t.week(owner, east, "2026-11-15")).get("currency").asString()).isEqualTo("USD");
+    }
 }

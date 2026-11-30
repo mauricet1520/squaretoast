@@ -222,4 +222,17 @@ class TimeEditIT {
         assertThat(json(a.call("GET", "/admin/punches?location=" + east, null, gm))).isEmpty();
         assertThat(a.call("GET", "/admin/punches?location=" + west, null, gm).statusCode()).isEqualTo(404);
     }
+
+    @Test
+    void listFiltersByPersonAndReview() {
+        UUID sam = s.employee(owner, "Sam", cook, east, null);
+        UUID patEntry = t.added(gm, pat, cook, east, "2026-11-16T10:00", "2026-11-16T18:00");
+        t.added(gm, sam, cook, east, "2026-11-16T10:00", "2026-11-16T18:00");
+        a.db.sql("update time_entry set needs_review = true, review_reason = 'odd' where id = ?").params(patEntry).update();
+        String base = "/admin/time-entries?location=" + east + "&from=2026-11-15&to=2026-11-21";
+        assertThat(json(a.call("GET", base + "&employee=" + sam, null, gm))).hasSize(1);
+        JsonNode review = json(a.call("GET", base + "&needsReview=true", null, gm));
+        assertThat(review).hasSize(1);
+        assertThat(review.get(0).get("id").asString()).isEqualTo(patEntry.toString());
+    }
 }

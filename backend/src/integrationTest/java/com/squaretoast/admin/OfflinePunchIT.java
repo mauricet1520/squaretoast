@@ -151,4 +151,25 @@ class OfflinePunchIT {
         assertThat(r.get("needsReview").asBoolean()).isTrue();
         assertThat(t.entries(pat)).isZero();
     }
+
+    @Test
+    void oldOfflinePunchIsFlagged() {
+        a.db.sql("update staff_session set created_at = now() - interval '20 hours' where employee_id = ?").params(pat).update();
+        Instant old = Instant.now().minus(Duration.ofHours(13));
+        JsonNode r = ok(t.offline(dev.token(), UUID.randomUUID(), pat, "IN", null, old, old));
+        assertThat(r.get("applied").asBoolean()).isTrue();
+        assertThat(r.get("needsReview").asBoolean()).as("held offline longer than a shift").isTrue();
+    }
+
+    @Test
+    void backdatedInSpanningAnotherEntryIsKept() {
+        ok(t.offline(dev.token(), UUID.randomUUID(), pat, "IN", null, twoHoursAgo, twoHoursAgo));
+        Instant out = twoHoursAgo.plus(Duration.ofMinutes(10));
+        ok(t.offline(dev.token(), UUID.randomUUID(), pat, "OUT", null, out, out));
+        Instant before = twoHoursAgo.minus(Duration.ofMinutes(10));
+        JsonNode r = ok(t.offline(dev.token(), UUID.randomUUID(), pat, "IN", null, before, before));
+        assertThat(r.get("applied").asBoolean()).as("it would run across the closed entry").isFalse();
+        assertThat(r.get("needsReview").asBoolean()).isTrue();
+        assertThat(t.entries(pat)).isEqualTo(1);
+    }
 }

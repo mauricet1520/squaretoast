@@ -141,4 +141,14 @@ class OfflinePunchIT {
         assertThat(t.offline(dev.token(), client, pat, "OUT", null, twoHoursAgo, twoHoursAgo).statusCode())
                 .as("same id, other body").isEqualTo(409);
     }
+
+    @Test
+    void lockedPeriodPunchIsKeptNotApplied() {
+        String today = java.time.LocalDate.now(java.time.ZoneId.of("America/New_York")).toString();
+        assertThat(t.lockThrough(owner, today).statusCode()).isEqualTo(200);
+        JsonNode r = ok(t.offline(dev.token(), UUID.randomUUID(), pat, "IN", null, twoHoursAgo, twoHoursAgo));
+        assertThat(r.get("applied").asBoolean()).as("the pay period is closed, even to offline replays").isFalse();
+        assertThat(r.get("needsReview").asBoolean()).isTrue();
+        assertThat(t.entries(pat)).isZero();
+    }
 }

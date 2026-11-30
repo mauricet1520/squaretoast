@@ -482,6 +482,15 @@ the same ticket twice (second got a 409) before its event arrived; Enter now mov
 once. The selection ring is wider so it shows over a late ticket's red outline. Note for local runs: the Vite dev server's
 inline styles are blocked by index.html's CSP (`style-src 'self'`), so check styling with `vite build` + `vite preview`.
 
+**K6b built 2026-11-30** (user's go-ahead; server-stored as drafted). Endpoint is `GET/PUT /api/v1/kds/display`, not
+`/kds/settings` as drafted: that path already serves the K1 timers. Migration V15 `kds_device_display` (no row = GRID, M,
+normal contrast, version 0; PUT with the stored version, 409 STALE_VERSION otherwise). Web: a Display panel (Grid/Rail,
+Small/Medium/Large, High contrast); density sets the root font size so every rem scales; 64 px buttons on the kitchen
+screen; high contrast is a token set (black/white/yellow). Rail columns are top-aligned at natural height, and a ticket
+taller than the screen continues in a "cont." column (Bump on the last part). Browser check at 1080p and 4K: settings
+survive a reload; fixed in passing: the 1600 px page cap wasted a 4K screen, and visually-hidden key text in off-screen
+rail columns made the page scroll sideways. The LAN hub has no display endpoint yet, so hub screens keep the defaults.
+
 ### 10.6 (continued) K5 test lists and audit notes
 
 **RED tests (K5b)** — `KdsIT`: held list on the board (order, state, lines, location scoping), fire moves a course out

@@ -95,10 +95,49 @@ input[type='radio'], input[type='checkbox'] { width: auto; margin-right: 8px; ac
 .allday .held { color: var(--on-surface-variant); font-variant-numeric: tabular-nums; }
 
 /* Tickets: elevated cards with a colored state header. */
-.tickets { list-style: none; padding: 0; margin: 0; display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.tickets { list-style: none; padding: 0; margin: 0; display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(16.25rem, 1fr)); }
+
+/* K6b: per-screen density scales every rem (the kitchen screen sets data-density on <html>, so other pages are untouched). */
+html[data-density='S'] { font-size: 14px; }
+html[data-density='M'] { font-size: 16px; }
+html[data-density='L'] { font-size: 20px; }
+/* 64px touch targets on the kitchen screen at every density: wet or gloved hands. */
+html[data-density] button { min-height: 64px; }
+/* A kitchen wall screen uses its whole width (the 1600px cap is for the guest pages). */
+html[data-density] main { max-width: none; }
+/* Rail: one row of columns scrolling sideways, oldest first; a ticket taller than the screen continues in the next
+   column (splitTicket), so no column runs past the bottom. Columns keep their own height so Bump sits under the food. */
+.tickets.rail { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 16.25rem; align-items: start;
+  overflow-x: auto; padding-bottom: 8px; }
+.tickets.rail > .ticket { overflow: hidden; }
+.ticket.cont .ticket-head { border-top: 4px dashed currentColor; }
+.display-panel { display: flex; flex-wrap: wrap; gap: 8px 24px; background: var(--container); border-radius: 16px; padding: 8px 16px 16px; margin-bottom: 16px; }
+.display-panel fieldset { border: 0; padding: 0; margin: 0; }
+.display-panel legend { color: var(--on-surface-variant); font-size: 0.9rem; padding: 8px 0; }
+.display-panel .chips button { min-height: 64px; padding: 0 20px; }
+.display-panel button[role='switch'][aria-checked='true'] { background: var(--primary-container); color: var(--on-primary-container); outline: 2px solid var(--primary); }
+.display-panel .notice { flex-basis: 100%; margin: 0; }
+
+/* High contrast: black and white with yellow accents, at least 7:1 for text on tickets (AAA). */
+:root[data-contrast='high'] {
+  --primary: #ffeb3b; --on-primary: #000;
+  --primary-container: #00e5ff; --on-primary-container: #000;
+  --secondary-container: #fff; --on-secondary-container: #000;
+  --tertiary-container: #ffeb3b; --on-tertiary-container: #000;
+  --error: #c00000; --error-container: #000; --on-error-container: #ff9e9e;
+  --surface: #000; --on-surface: #fff; --on-surface-variant: #e6e6e6;
+  --surface-variant: #222; --outline: #fff; --outline-variant: #888;
+  --container-lowest: #000; --container-low: #000; --container: #111; --container-high: #222;
+  --ok: #7cff7c; --warn: #ffb74d; --shadow: none;
+}
+:root[data-contrast='high'] .ticket { border: 2px solid #fff; }
+:root[data-contrast='high'] .hl-red { color: #ff9e9e; }
+:root[data-contrast='high'] .hl-blue { color: #9ec5ff; }
+:root[data-contrast='high'] .ticket.age-late { outline-color: #ff5252; }
 .ticket {
   background: var(--container-low); border-radius: 16px; padding: 0; overflow: hidden; box-shadow: var(--shadow);
   display: flex; flex-direction: column;
+  position: relative; /* keeps its visually-hidden text inside the rail's scroll box, not the page's */
 }
 .ticket-head { display: flex; align-items: center; gap: 8px; padding: 12px 16px; background: var(--tertiary-container); color: var(--on-tertiary-container); }
 .ticket-head strong { font-size: 1.2rem; font-weight: 600; }

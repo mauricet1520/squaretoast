@@ -5,6 +5,7 @@ import { allDay, type AllDayGroup } from './allday';
 import { Bell } from './bell';
 import { applyEvent, emptyBoard, fromSnapshot, sortForBoard, stationChips, stationWork, ticketsFor, type Allergen, type Board, type Highlight, type Ticket, type TicketLine } from './board';
 import { firstFire, fromHubEvent, type HubEvent } from './hub';
+import { DEFAULT_DISPLAY, parseDisplay, railRows, splitTicket, type Display } from './layout';
 import { PAGE_SIZE, afterBump, bumpFor, dropBump, keyCommand, onPage, pageFrom, pushBump, reselect, takeRecall, type BumpEntry } from './keys';
 import { takePairingToken } from './pairing';
 import { ReconnectingStream } from './stream';
@@ -149,6 +150,52 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
     if (mode.kind !== 'cloud') return;
     call<KdsSettings>('/kds/settings', { token: mode.token }).then(setSettings, () => setSettings(null));
   }, [mode]);
+
+  // K6b: this screen's look, kept on the server per device (cloud only; the LAN hub shows the defaults).
+  const [display, setDisplay] = useState<Display>(DEFAULT_DISPLAY);
+  const [displayOpen, setDisplayOpen] = useState(false);
+  const [displayNote, setDisplayNote] = useState<string | null>(null);
+  const [savingDisplay, setSavingDisplay] = useState(false);
+  const [viewportH, setViewportH] = useState(() => window.innerHeight);
+  useEffect(() => {
+    if (mode.kind !== 'cloud') return;
+    call<unknown>('/kds/display', { token: mode.token }).then((r) => setDisplay(parseDisplay(r)), () => {});
+  }, [mode]);
+  useEffect(() => {
+    const onResize = () => setViewportH(window.innerHeight);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  // Density scales every rem; contrast swaps the colour tokens. Both live on <html> so the whole page follows.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.density = display.density;
+    if (display.highContrast) root.dataset.contrast = 'high';
+    else delete root.dataset.contrast;
+    return () => {
+      delete root.dataset.density;
+      delete root.dataset.contrast;
+    };
+  }, [display.density, display.highContrast]);
+
+  async function saveDisplay(change: Partial<Omit<Display, 'version'>>) {
+    if (mode.kind !== 'cloud' || savingDisplay) return;
+    const next = { ...display, ...change };
+    setDisplay(next); // show it at once; the server answer (or a reload on conflict) follows
+    setDisplayNote(null);
+    setSavingDisplay(true); // one save at a time, so the next one carries the version this one returns
+    try {
+      setDisplay(parseDisplay(await call<unknown>('/kds/display', { method: 'PUT', body: next, token: mode.token })));
+    } catch (err) {
+      const latest = parseDisplay(await call<unknown>('/kds/display', { token: mode.token }).catch(() => display));
+      setDisplay(latest);
+      setDisplayNote(err instanceof ApiError && err.status === 409
+        ? 'Changed on another screen tab; showing the saved settings.'
+        : 'Could not save the display settings.');
+    } finally {
+      setSavingDisplay(false);
+    }
+  }
 
   useEffect(() => {
     let stream: ReconnectingStream | null = null;
@@ -373,10 +420,44 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
           </select>
         </label>
         <button aria-pressed={allDayOn} onClick={() => setAllDayOn((v) => !v)}>All day</button>
+        {cloud && (
+          <button aria-expanded={displayOpen} aria-controls="kds-display" onClick={() => setDisplayOpen((v) => !v)}>Display</button>
+        )}
         {!shiftStarted && (
           <button onClick={async () => { await bell.unlock(); setShiftStarted(bell.unlocked); }}>Start shift (enable sound)</button>
         )}
       </header>
+      {cloud && displayOpen && (
+        <section id="kds-display" class="display-panel" aria-label="Display settings for this screen">
+          <fieldset disabled={savingDisplay}>
+            <legend>Layout</legend>
+            <div class="chips" role="radiogroup" aria-label="Layout">
+              {(['GRID', 'RAIL'] as const).map((l) => (
+                <button key={l} role="radio" aria-checked={display.layout === l} onClick={() => void saveDisplay({ layout: l })}>
+                  {l === 'GRID' ? 'Grid' : 'Rail'}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset disabled={savingDisplay}>
+            <legend>Text size</legend>
+            <div class="chips" role="radiogroup" aria-label="Text size">
+              {(['S', 'M', 'L'] as const).map((d) => (
+                <button key={d} role="radio" aria-checked={display.density === d} onClick={() => void saveDisplay({ density: d })}>
+                  {d === 'S' ? 'Small' : d === 'M' ? 'Medium' : 'Large'}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset disabled={savingDisplay}>
+            <legend>Contrast</legend>
+            <button role="switch" aria-checked={display.highContrast} onClick={() => void saveDisplay({ highContrast: !display.highContrast })}>
+              High contrast
+            </button>
+          </fieldset>
+          {displayNote !== null && <p role="status" class="notice">{displayNote}</p>}
+        </section>
+      )}
       {awaiting.length > 0 && (
         <p class="notice" role="status">
           {awaiting.length} guest order{awaiting.length === 1 ? '' : 's'} waiting for staff to accept on the POS.
@@ -411,13 +492,25 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
       {tickets.length === 0 ? (
         <p class="empty">No tickets.</p>
       ) : (
-        <ul class="tickets">
-          {tickets.map((t, i) => {
+        <ul class={`tickets ${display.layout === 'RAIL' ? 'rail' : 'grid'}`}>
+          {tickets.flatMap((t, i) => {
             const slot = i >= start && i < start + PAGE_SIZE ? i - start + 1 : null;
             const isSelected = t.courseId === selected;
-            return (
-            <li key={t.courseId} data-slot={slot ?? undefined} aria-current={isSelected ? 'true' : undefined}
-              class={`ticket ${t.state.toLowerCase()} age-${bands.get(t.courseId) ?? 'ok'}${isSelected ? ' selected' : ''}`}>
+            const cls = `ticket ${t.state.toLowerCase()} age-${bands.get(t.courseId) ?? 'ok'}${isSelected ? ' selected' : ''}`;
+            // Rail: a tall ticket continues in the next column; the grid keeps it whole.
+            const parts = display.layout === 'RAIL' ? splitTicket(t, railRows(viewportH, display.density)) : [t.lines];
+            return parts.map((lines, p) => {
+              const first = p === 0;
+              const last = p === parts.length - 1;
+              return (
+            <li key={`${t.courseId}:${p}`} data-slot={first ? slot ?? undefined : undefined}
+              aria-current={isSelected && first ? 'true' : undefined} class={first ? cls : `${cls} cont`}>
+              {!first ? (
+                <div class="ticket-head">
+                  <strong>{t.table ?? 'No table'}</strong>
+                  <span>cont.</span>
+                </div>
+              ) : (
               <div class="ticket-head">
                 {slot !== null && <>
                   <span class="slot" aria-hidden="true">{isSelected ? '▶ ' : ''}{slot}</span>
@@ -433,9 +526,10 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
                 )}
                 <span class="state">{t.state === 'READY' ? 'Ready' : 'Cooking'}</span>
               </div>
-              <AllergenRow allergens={t.allergens} label="Allergies on this table's course" />
+              )}
+              {first && <AllergenRow allergens={t.allergens} label="Allergies on this table's course" />}
               <ul class="lines">
-                {t.lines.map((l) => (
+                {lines.map((l) => (
                   <li key={l.lineId}>
                     <AllergenRow allergens={l.allergens} label={`Allergies for ${l.name}`} />
                     <span class="qty">{l.qty}×</span> {l.name}
@@ -444,14 +538,14 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
                   </li>
                 ))}
               </ul>
-              {station === null && stationChips(t).length > 0 && (
+              {last && station === null && stationChips(t).length > 0 && (
                 <ul class="chips" aria-label="Stations">
                   {stationChips(t).map((c) => (
                     <li key={c.station} class={c.done ? 'chip done' : 'chip'}>{c.done ? '✓ ' : ''}{c.station}</li>
                   ))}
                 </ul>
               )}
-              <div class="actions">
+              {last && <div class="actions">
                 {(() => {
                   const work = mode.kind === 'cloud' ? stationWork(t, station) : null;
                   if (work !== null) {
@@ -470,9 +564,10 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
                     }}>{LABEL[a]}</button>
                   ));
                 })()}
-              </div>
+              </div>}
             </li>
-            );
+              );
+            });
           })}
         </ul>
       )}

@@ -5,6 +5,7 @@ import { allDay, type AllDayGroup } from './allday';
 import { Bell } from './bell';
 import { applyEvent, emptyBoard, fromSnapshot, sortForBoard, stationChips, stationWork, ticketsFor, type Allergen, type Board, type Highlight, type Ticket, type TicketLine } from './board';
 import { firstFire, fromHubEvent, type HubEvent } from './hub';
+import { lineStartsAt, startsIn } from './prep';
 import { DEFAULT_DISPLAY, parseDisplay, railRows, splitTicket, type Display } from './layout';
 import { PAGE_SIZE, afterBump, bumpFor, dropBump, keyCommand, onPage, pageFrom, pushBump, reselect, takeRecall, type BumpEntry } from './keys';
 import { takePairingToken } from './pairing';
@@ -548,14 +549,19 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
               )}
               {first && <AllergenRow allergens={t.allergens} label="Allergies on this table's course" />}
               <ul class="lines">
-                {lines.map((l) => (
-                  <li key={l.lineId}>
+                {lines.map((l) => {
+                  // K8: an item that starts later by prep time is greyed with a countdown (text, not colour alone).
+                  const starts = t.state === 'FIRED' ? lineStartsAt(l, station) : null;
+                  return (
+                  <li key={l.lineId} class={starts === null ? undefined : 'waiting'}>
                     <AllergenRow allergens={l.allergens} label={`Allergies for ${l.name}`} />
                     <span class="qty">{l.qty}×</span> {l.name}
                     <Mods line={l} />
                     {l.note != null && <div class="note">“{l.note}”</div>}
+                    {starts !== null && <div class="starts">Starts in {formatAge(startsIn(starts, now, skew))}</div>}
                   </li>
-                ))}
+                  );
+                })}
               </ul>
               {first && station === null && stationChips(t).length > 0 && (
                 <ul class="chips" aria-label="Stations">

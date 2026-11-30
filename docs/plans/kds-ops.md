@@ -528,6 +528,13 @@ never split from its number, one `?` per emoji. Known nit: quotes inside a note 
 build note: in this deep worktree `:web-kds-qr:npmCi`/`webBuild` fail on Windows path length; Android checks ran with
 `-x :web-kds-qr:npmCi -x :web-kds-qr:webBuild` and a freshly built `web-kds-qr/dist` (gitignored) copied in.
 
+**K8 built 2026-11-30** (Session Manager's go-ahead; local only). Migration V25 (`menu_item.prep_s`,
+`kitchen_task.fire_at`). On a course's first fire each task gets `fire_at = fired_at + (max prep − own prep)` (null
+prep = start now); only due tasks start; `KitchenRelease` (`@Scheduled` every 1 s, per course under `for update skip
+locked`) starts the rest and publishes the ticket. Hold pauses, refire and recall keep `fire_at`; expo bump finishes
+waiting items too. Tickets carry `tasks[].startsAt`; the KDS greys a waiting item with "Starts in m:ss". Not built:
+"Start now" for a waiting item (open question 2), and a back-office field to set `prep_s` (set in the database for now).
+
 Open questions: 1) Start K7a now while K2b waits? (done: yes) 2) For K8, should a cook be able to start a waiting item early (tap
 "Start now")? Toast allows it; the draft says yes, logged as an early start.
 

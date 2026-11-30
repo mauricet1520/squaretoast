@@ -4,7 +4,11 @@ import type { AgeBand } from './timers';
 export type TaskState = 'WAITING' | 'COOKING' | 'DONE';
 
 /** K3: a line's work at one station. The cloud sends these; the LAN hub does not yet (K2b). */
-export type StationTask = { stationId: string; station: string; state: TaskState };
+export type StationTask = {
+  stationId: string; station: string; state: TaskState;
+  /** K8: when a WAITING task starts by prep time (server ISO time); absent from older servers and the hub. */
+  startsAt?: string | null;
+};
 
 /** K4: one of the seeded allergens (code is stable, label is for people). */
 export type Allergen = { code: string; label: string };

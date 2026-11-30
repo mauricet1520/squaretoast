@@ -483,7 +483,7 @@ once. The selection ring is wider so it shows over a late ticket's red outline. 
 inline styles are blocked by index.html's CSP (`style-src 'self'`), so check styling with `vite build` + `vite preview`.
 
 **K6b built 2026-11-30** (user's go-ahead; server-stored as drafted). Endpoint is `GET/PUT /api/v1/kds/display`, not
-`/kds/settings` as drafted: that path already serves the K1 timers. Migration V15 `kds_device_display` (no row = GRID, M,
+`/kds/settings` as drafted: that path already serves the K1 timers. Migration V24 `kds_device_display` (no row = GRID, M,
 normal contrast, version 0; PUT with the stored version, 409 STALE_VERSION otherwise). Web: a Display panel (Grid/Rail,
 Small/Medium/Large, High contrast); density sets the root font size so every rem scales; 64 px buttons on the kitchen
 screen; high contrast is a token set (black/white/yellow). Rail columns are top-aligned at natural height, and a ticket

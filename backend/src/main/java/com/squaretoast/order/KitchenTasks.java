@@ -1,5 +1,8 @@
 package com.squaretoast.order;
 
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.UUID;
@@ -60,6 +63,39 @@ class KitchenTasks {
 
     int move(UUID courseId, String from, String to, @Nullable UUID device) {
         return move(courseId, null, Arrays.asList(from), to, device);
+    }
+
+    /**
+     * K8: the course fires. Each task not yet timed gets {@code fire_at = first fire + (longest prep - own prep)};
+     * a task with no prep time, or on a course with none, starts at once. Then every task already due starts.
+     */
+    int fire(UUID courseId, @Nullable UUID device) {
+        db.sql("""
+                update kitchen_task k
+                set fire_at = c.fired_at + make_interval(secs => p.max_prep - coalesce(m.prep_s, p.max_prep))
+                from order_line l join menu_item m on m.id = l.menu_item_id join course c on c.id = l.course_id,
+                     (select coalesce(max(m2.prep_s), 0) as max_prep
+                      from kitchen_task t2 join order_line l2 on l2.id = t2.order_line_id
+                      join menu_item m2 on m2.id = l2.menu_item_id where l2.course_id = :course) p
+                where k.order_line_id = l.id and l.course_id = :course and k.fire_at is null""")
+                .param("course", courseId).update();
+        return start(courseId, null, device);
+    }
+
+    /** K8: starts the course's WAITING tasks whose time has come by {@code at} (null: the database's now). */
+    int start(UUID courseId, @Nullable Instant at, @Nullable UUID device) {
+        return db.sql("""
+                with moved as (
+                    update kitchen_task k set state = 'COOKING', version = k.version + 1
+                    from kitchen_task t join order_line l on l.id = t.order_line_id
+                    where k.id = t.id and l.course_id = :course and t.state = 'WAITING'
+                      and t.fire_at <= coalesce(cast(:at as timestamptz), now())
+                    returning k.id)
+                insert into kitchen_task_event (task_id, from_state, to_state, device_id)
+                select id, 'WAITING', 'COOKING', cast(:device as uuid) from moved""")
+                .param("course", courseId).param("at", at == null ? null : OffsetDateTime.ofInstant(at, ZoneOffset.UTC))
+                .param("device", device)
+                .update();
     }
 
     /** Tasks of the course not yet DONE. */

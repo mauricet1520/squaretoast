@@ -21,8 +21,11 @@ public class KdsTickets {
     /** Courses the kitchen is working on or has ready; an upper bound keeps one board response small. */
     private static final int MAX_BOARD = 200;
 
-    /** K3: this line's work at one station (WAITING, COOKING or DONE). */
-    public record Task(UUID stationId, String station, String state) {}
+    /**
+     * K3: this line's work at one station (WAITING, COOKING or DONE). K8: {@code startsAt} (ISO-8601, UTC) is when a
+     * WAITING task starts by prep time once its course is fired; null for other states or before the first fire.
+     */
+    public record Task(UUID stationId, String station, String state, @Nullable String startsAt) {}
 
     /** K4: one of the seeded allergens. */
     public record Allergen(String code, String label) {}
@@ -151,17 +154,19 @@ public class KdsTickets {
         // course -> station -> all of that station's tasks on the course are DONE
         Map<UUID, Map<UUID, Boolean>> stationDone = new HashMap<>();
         db.sql("""
-                select l.course_id, t.order_line_id, t.station_id, s.name, t.state
+                select l.course_id, t.order_line_id, t.station_id, s.name, t.state, t.fire_at
                 from kitchen_task t join kds_station s on s.id = t.station_id join order_line l on l.id = t.order_line_id
                 where l.course_id = any(?::uuid[]) order by s.sort_no, s.name, s.id""")
                 .params((Object) courses)
                 .query((rs, n) -> {
                     UUID station = rs.getObject("station_id", UUID.class);
                     String state = rs.getString("state");
+                    OffsetDateTime fireAt = rs.getObject("fire_at", OffsetDateTime.class);
+                    String startsAt = "WAITING".equals(state) && fireAt != null ? fireAt.toInstant().toString() : null;
                     stationDone.computeIfAbsent(rs.getObject("course_id", UUID.class), k -> new LinkedHashMap<>())
                             .merge(station, "DONE".equals(state), Boolean::logicalAnd);
                     return tasks.computeIfAbsent(rs.getObject("order_line_id", UUID.class), k -> new ArrayList<>())
-                            .add(new Task(station, rs.getString("name"), state));
+                            .add(new Task(station, rs.getString("name"), state, startsAt));
                 })
                 .list();
         Map<UUID, List<Line>> lines = new HashMap<>();

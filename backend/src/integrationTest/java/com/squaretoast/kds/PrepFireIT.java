@@ -12,7 +12,6 @@ import com.squaretoast.testsupport.SseClient;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -97,7 +96,7 @@ class PrepFireIT {
     }
 
     private Instant firedAt() {
-        return ((OffsetDateTime) one("select fired_at from course where id = ?", mains)).toInstant();
+        return ((java.sql.Timestamp) one("select fired_at from course where id = ?", mains)).toInstant();
     }
 
     @Test

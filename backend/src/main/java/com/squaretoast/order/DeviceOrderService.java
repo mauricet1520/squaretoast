@@ -220,7 +220,14 @@ public class DeviceOrderService {
     /** K3: the course drives its stations. Fire starts them, hold pauses them, an expo bump finishes them all. */
     private void moveTasks(UUID courseId, CourseState from, CourseState to, UUID device) {
         switch (to) {
-            case FIRED -> kitchen.move(courseId, from == CourseState.READY ? "DONE" : "WAITING", "COOKING", device);
+            // K8: a fresh fire starts only what is due now; KitchenRelease starts the rest on time. A recall restarts all.
+            case FIRED -> {
+                if (from == CourseState.READY) {
+                    kitchen.move(courseId, "DONE", "COOKING", device);
+                } else {
+                    kitchen.fire(courseId, device);
+                }
+            }
             case HOLD -> kitchen.move(courseId, "COOKING", "WAITING", device);
             case READY -> kitchen.move(courseId, null, List.of("WAITING", "COOKING"), "DONE", device);
             case SERVED -> { } // already done

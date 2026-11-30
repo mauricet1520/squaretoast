@@ -495,6 +495,34 @@ box so the selection ring and late outline are not clipped; the panel uses aria-
 fieldset dropped keyboard focus) and its radio groups take arrow keys with one tab stop; the first rail part is never
 empty; Bump sits on the numbered first part.
 
+### 10.8 K7 and K8 — detailed draft (pending approval)
+
+**Dependency first.** K7 prints from the Android hub (`android-pos/.../hub/HubServer.kt`, `HubForegroundService.kt`),
+which today has no stations or tasks (K2b, waiting on the POS-UI session). So K7 splits:
+
+**K7a — ESC/POS renderer (pure Kotlin, no I/O, can start now).** `EscPos.render(ticket, width=42|48): ByteArray`:
+init `ESC @`, double-height table + course, `RUSH`/`VIP` reversed, every line `qty × name`, modifiers indented with their
+highlight as a text marker (`»`, `‼`, `◆`, as on screen), note in quotes, allergens as a boxed `*** ALLERGY: … ***` block
+at the top and on the line, cut `GS V 66 0`. Code page CP437 with a transliteration table (é→e) so no printer prints `?`.
+RED (`EscPosTest`): exact bytes for a golden ticket; allergen block before the lines; long names wrap at the width
+without splitting a word; non-ASCII transliterated; empty modifiers print nothing.
+
+**K7b — printer jobs on the hub (after K2b).** `kitchen_printer` rows sync down to the hub. `PrintPolicy(mode,
+lastHeartbeat, now)`: `ALWAYS` → print on fire; `FALLBACK` → print when that station's screens have all missed 2
+heartbeats (≥ 10 s), and then also print anything fired during the gap that is not yet bumped; `OFF` → never. Dedupe by
+(task id, task version) in a Room table so a hub restart never reprints. Raw TCP 9100 with a 3 s connect timeout, 2
+retries, then a POS banner "Grill printer offline". RED: fake clock + fake socket — prints < 5 s after the second missed
+heartbeat, no reprint after restart, bumped tasks never print, ALWAYS prints once per fire.
+
+**K8 — fire by prep time (backend + KDS, one migration).** `menu_item.prep_s`; on course fire, each task's
+`fire_at = fired_at + (maxPrep − itemPrep)` and stays `WAITING` until then (a scheduler releases it; the KDS shows it
+greyed with "starts in 2:10"). Expo fire = the existing course FIRE. RED (`PrepFireIT`, fake `Clock` bean): the longest
+item starts at once, a 4-min item on a 10-min course starts 6 min later, released within 1 s of `fire_at`, held/unfired
+course never releases, recall does not reset `fire_at`, a null `prep_s` means "start now".
+
+Open questions: 1) Start K7a now while K2b waits? 2) For K8, should a cook be able to start a waiting item early (tap
+"Start now")? Toast allows it; the draft says yes, logged as an early start.
+
 ### 10.6 (continued) K5 test lists and audit notes
 
 **RED tests (K5b)** — `KdsIT`: held list on the board (order, state, lines, location scoping), fire moves a course out

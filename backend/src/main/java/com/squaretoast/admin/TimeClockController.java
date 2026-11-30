@@ -349,7 +349,7 @@ class TimeClockController {
                 .params(person, store).query((rs, n) -> new JobName(rs.getObject(1, UUID.class), rs.getString(2))).list();
     }
 
-    /** Opens an entry with the wage in force at {@code at} (or the first one, for a punch older than the job's record). */
+    /** Opens an entry with the wage in force at {@code at} (or the latest one, for a punch older than the job's record). */
     private UUID clockIn(UUID person, UUID assignment, DevicePrincipal device, Instant at, String source, boolean review,
                          @Nullable String reason) {
         UUID id = UUID.randomUUID();
@@ -364,11 +364,10 @@ class TimeClockController {
                     join state_compliance_profile p on p.state_code = l.state_code
                     cross join lateral (
                         select wage_cents, currency, overtime_exempt from employee_job_rate where employee_job_id = a.id
-                        order by (effective_from <= ?) desc, case when effective_from <= ? then effective_from end desc nulls last,
-                                 effective_from, id desc
+                        order by (effective_from <= ?) desc, effective_from desc, id desc
                         limit 1) r
                     where a.id = ? and a.employee_id = ?""")
-                    .params(Arrays.asList(id, device.deviceId(), t, source, review, reason, t, t, assignment, person)).update();
+                    .params(Arrays.asList(id, device.deviceId(), t, source, review, reason, t, assignment, person)).update();
         } catch (DataIntegrityViolationException e) {
             throw AdminDenied.conflict(); // clocked in elsewhere a moment ago, or the job just ended
         }

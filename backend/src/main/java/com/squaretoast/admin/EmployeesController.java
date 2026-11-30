@@ -44,7 +44,7 @@ class EmployeesController {
     record PatchBody(@Nullable String displayName, @Nullable Integer ownerEquityBps, @Nullable Boolean ownerActiveMgmt,
                      @Nullable UUID appUserId) {}
 
-    record AssignmentPatch(@Nullable UUID jobId, @Nullable Long wageCents) {}
+    record AssignmentPatch(@Nullable UUID jobId, @Nullable Long wageCents, @Nullable Boolean overtimeExempt) {}
 
     record Created(UUID id, long version) {}
 
@@ -331,6 +331,9 @@ class EmployeesController {
         if (body.wageCents() != null && !c.seesWages(before.locationId())) {
             throw AdminDenied.forbidden();
         }
+        if (body.overtimeExempt() != null && !(c.merchantWide && c.seesWages(before.locationId()))) {
+            throw AdminDenied.forbidden(); // B10: exemption decides overtime pay, so the whole business decides it
+        }
         if (before.ended()) {
             throw AdminDenied.conflict();
         }
@@ -343,8 +346,10 @@ class EmployeesController {
         boolean reviewed = body.wageCents() != null ? false : before.wageNeedsReview();
         try {
             db.sql("""
-                    update employee_job set job_id = ?, wage_cents = ?, wage_needs_review = ?, version = version + 1
-                    where id = ?""").params(job.id(), wage, reviewed, assignmentId).update();
+                    update employee_job set job_id = ?, wage_cents = ?, wage_needs_review = ?,
+                    overtime_exempt = coalesce(?, overtime_exempt), version = version + 1
+                    where id = ?""").params(java.util.Arrays.asList(job.id(), wage, reviewed, body.overtimeExempt(), assignmentId))
+                    .update();
         } catch (DataIntegrityViolationException e) {
             throw AdminDenied.conflict(); // FLSA: the new job would bar someone inside an open pool
         }

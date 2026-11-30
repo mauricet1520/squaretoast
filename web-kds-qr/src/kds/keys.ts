@@ -68,6 +68,16 @@ export function reselect(before: readonly string[], after: readonly string[], se
   return after[Math.min(Math.max(was, 0), after.length - 1)] ?? null;
 }
 
+/**
+ * The selection right after Enter bumps {@code bumped}: the next ticket (or the one before, when it was last).
+ * Moving at once means a fast second Enter bumps the next ticket, not the same one again.
+ */
+export function afterBump(ids: readonly string[], bumped: string): string | null {
+  const i = ids.indexOf(bumped);
+  if (i < 0) return null;
+  return ids[i + 1] ?? ids[i - 1] ?? null;
+}
+
 /** First ticket of the page after moving by {@code delta} pages (0 just re-clamps), kept inside the board. */
 export function pageFrom(start: number, delta: number, total: number): number {
   const last = total === 0 ? 0 : Math.floor((total - 1) / PAGE_SIZE) * PAGE_SIZE;

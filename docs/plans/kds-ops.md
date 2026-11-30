@@ -472,7 +472,15 @@ Open questions for the user: 1) is R = "recall last bump" right, or should R rec
 button now press that button (keyboard and screen-reader users), a held key acts once, Enter/S act only on a ticket on
 the visible page and paging selects the new page's first ticket, R keeps its entry when the bump's event has not
 arrived yet and the Recall button clears its entry, changing station clears the selection, the slot marker is hidden
-from screen readers with a "Key n, selected" text instead. Not yet checked in a real browser or with a real bump bar.
+from screen readers with a "Key n, selected" text instead.
+
+**K6a browser check 2026-11-30** (production build against a throwaway mock API, 12 tickets; no real bump bar yet).
+Worked: key badges 1–9 on page 1 only, digit select, R recall, S serve on expo, arrow paging, Home. Two bugs found and
+fixed (RED first): (1) a bumped ticket turns READY and sorts to the end, off the page, and the selection followed it,
+so the next Enter did nothing; it now hands the selection to the ticket in its place. (2) A fast Enter, Enter bumped
+the same ticket twice (second got a 409) before its event arrived; Enter now moves the selection to the next ticket at
+once. The selection ring is wider so it shows over a late ticket's red outline. Note for local runs: the Vite dev server's
+inline styles are blocked by index.html's CSP (`style-src 'self'`), so check styling with `vite build` + `vite preview`.
 
 ### 10.6 (continued) K5 test lists and audit notes
 

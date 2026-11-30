@@ -5,7 +5,7 @@ import { allDay, type AllDayGroup } from './allday';
 import { Bell } from './bell';
 import { applyEvent, emptyBoard, fromSnapshot, sortForBoard, stationChips, stationWork, ticketsFor, type Allergen, type Board, type Highlight, type Ticket, type TicketLine } from './board';
 import { firstFire, fromHubEvent, type HubEvent } from './hub';
-import { PAGE_SIZE, bumpFor, dropBump, keyCommand, onPage, pageFrom, pushBump, reselect, takeRecall, type BumpEntry } from './keys';
+import { PAGE_SIZE, afterBump, bumpFor, dropBump, keyCommand, onPage, pageFrom, pushBump, reselect, takeRecall, type BumpEntry } from './keys';
 import { takePairingToken } from './pairing';
 import { ReconnectingStream } from './stream';
 import { ageBand, ageSeconds, formatAge, lateBell, policyFor, skewMs, timersKey, type AgeBand, type BandSnapshot, type KdsSettings } from './timers';
@@ -310,7 +310,10 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
       }
       case 'bump': {
         const entry = current === undefined ? null : bumpFor(current, station, cloud);
-        if (current !== undefined && entry !== null) bump(current, entry);
+        if (current !== undefined && entry !== null) {
+          bump(current, entry);
+          setSelected(afterBump(ids, current.courseId));
+        }
         break;
       }
       case 'recall': {

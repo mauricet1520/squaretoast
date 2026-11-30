@@ -55,7 +55,15 @@ object EscPos {
         cmd(ESC, 0x74, 0)         // code page CP437; text is kept to ASCII anyway (see plain)
 
         cmd(GS, 0x21, 0x11)       // double width and height: half the columns
-        rows("", (t.table ?: "No table") + if (t.courseNo > 0) "  Course ${t.courseNo}" else "", width / 2)
+        val table = t.table?.takeIf { it.isNotBlank() } ?: "No table"
+        val course = if (t.courseNo > 0) "Course ${t.courseNo}" else null
+        val oneRow = course?.let { "$table  $it" } ?: table
+        if (course == null || oneRow.length <= width / 2) {
+            rows("", oneRow, width / 2)
+        } else {
+            rows("", table, width / 2)  // the course and its number stay together on their own row
+            rows("", course, width / 2)
+        }
         cmd(GS, 0x21, 0x00)
 
         if (t.priority != PrintPriority.NORMAL) {
@@ -68,14 +76,17 @@ object EscPos {
         if (info.isNotEmpty()) rows("", info)
         sep()
 
-        if (t.allergens.isNotEmpty()) {
-            bold { rows("", "*** ALLERGY: ${t.allergens.joinToString(", ")} ***") }
+        val ticketAllergens = known(t.allergens)
+        if (ticketAllergens.isNotEmpty()) {
+            // Later rows hang under the list, so they never read as food.
+            bold { rows("*** ALLERGY: ", "${ticketAllergens.joinToString(", ")} ***") }
             sep()
         }
 
-        for (l in t.lines) {
+        for (l in t.lines.filter { it.qty > 0 }) { // a zero or negative line is not food to cook (as on the screen)
             bold { rows("${l.qty} x ", l.name) }
-            if (l.allergens.isNotEmpty()) bold { rows("${INDENT}ALLERGY: ", l.allergens.joinToString(", ")) }
+            val allergens = known(l.allergens)
+            if (allergens.isNotEmpty()) bold { rows("${INDENT}ALLERGY: ", allergens.joinToString(", ")) }
             for (m in l.modifiers) {
                 when (m.highlight) {
                     PrintHighlight.NONE -> rows("$INDENT- ", m.name)
@@ -84,7 +95,7 @@ object EscPos {
                     PrintHighlight.BLUE -> rows("$INDENT* ", m.name)
                 }
             }
-            l.note?.let { rows(INDENT, "\"$it\"") }
+            l.note?.takeIf { it.isNotBlank() }?.let { rows(INDENT, "\"${it.trim()}\"") }
         }
 
         cmd(ESC, 0x64, 4)         // feed past the cutter
@@ -146,6 +157,10 @@ object EscPos {
     internal fun plain(s: String): String {
         val mapped = buildString { for (ch in s) append(SPECIAL[ch] ?: ch.toString()) }
         val stripped = MARKS.replace(Normalizer.normalize(mapped, Normalizer.Form.NFD), "")
-        return stripped.map { if (it.code in 0x20..0x7E) it else '?' }.joinToString("")
+        // By code point, so an emoji (two UTF-16 chars) is one '?', not two.
+        return buildString { stripped.codePoints().forEach { append(if (it in 0x20..0x7E) it.toChar() else '?') } }
     }
+
+    /** Allergen names with the blanks dropped: an empty entry must never print an empty ALLERGY row. */
+    private fun known(allergens: List<String>) = allergens.map { it.trim() }.filter { it.isNotEmpty() }
 }

@@ -520,7 +520,15 @@ greyed with "starts in 2:10"). Expo fire = the existing course FIRE. RED (`PrepF
 item starts at once, a 4-min item on a 10-min course starts 6 min later, released within 1 s of `fire_at`, held/unfired
 course never releases, recall does not reset `fire_at`, a null `prep_s` means "start now".
 
-Open questions: 1) Start K7a now while K2b waits? 2) For K8, should a cook be able to start a waiting item early (tap
+**K7a done 2026-11-30** (Session Manager's go-ahead; local only). `android-pos/.../kitchen/EscPos.kt`: own print
+model (PrintTicket/PrintLine) so it does not touch `HubServer.kt` while K2b is open. Markers on paper are ASCII:
+BOLD `>`, RED `!!` (bold), BLUE `*`, plain `-` (the screen's `»‼◆` are not in every printer font). Audit fixed: zero/negative
+qty lines skipped, blank allergens and notes dropped, a wrapped ticket allergen block hangs under the list, "Course n"
+never split from its number, one `?` per emoji. Known nit: quotes inside a note print as-is (`""no sugar""`). Local
+build note: in this deep worktree `:web-kds-qr:npmCi`/`webBuild` fail on Windows path length; Android checks ran with
+`-x :web-kds-qr:npmCi -x :web-kds-qr:webBuild` and a freshly built `web-kds-qr/dist` (gitignored) copied in.
+
+Open questions: 1) Start K7a now while K2b waits? (done: yes) 2) For K8, should a cook be able to start a waiting item early (tap
 "Start now")? Toast allows it; the draft says yes, logged as an early start.
 
 ### 10.6 (continued) K5 test lists and audit notes

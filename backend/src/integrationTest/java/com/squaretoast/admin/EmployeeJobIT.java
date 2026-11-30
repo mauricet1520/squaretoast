@@ -99,7 +99,7 @@ class EmployeeJobIT {
         assertThat(jobStores(e)).containsExactly(east.toString());
         assertThat(e.get("otherStores").asInt()).isEqualTo(1);
         assertThat(s.getEmployee(eastGm, pat).body()).as("the other store, its job and its wage never show")
-                .doesNotContain(west.toString()).doesNotContain("950");
+                .doesNotContain(west.toString()).doesNotContain("\"wageCents\":950");
 
         JsonNode list = json(a.call("GET", "/admin/employees", null, eastGm));
         assertThat(list).hasSize(1);
@@ -116,7 +116,8 @@ class EmployeeJobIT {
         assertThat(s.assign(eastGm, pat, server, west, 800L).statusCode()).isEqualTo(403);
         UUID westJob = s.assigned(owner, pat, server, west, 950L);
         assertThat(s.endAssignment(eastGm, pat, westJob).statusCode()).as("hidden from this GM").isEqualTo(404);
-        assertThat(s.assign(eastGm, pat, server, east, 850L).statusCode()).as("a second job at my store is fine")
+        UUID host = s.job(owner, "Host", true, false, false, false, 213);
+        assertThat(s.assign(eastGm, pat, host, east, 850L).statusCode()).as("a second job at my store is fine")
                 .isEqualTo(201);
     }
 
@@ -236,5 +237,49 @@ class EmployeeJobIT {
                 .isEqualTo(404);
         assertThat(json(a.call("GET", "/admin/employees?location=" + east, null, eastGm))).hasSize(1);
         assertThat(json(a.call("GET", "/admin/employees?location=" + west, null, owner))).isEmpty();
+    }
+
+    // --- B9 audit fixes ---
+
+    @Test
+    void sameJobTwiceAtOneStoreIsRefused() {
+        UUID pat = s.employee(owner, "Pat", server, east, 800L);
+        assertThat(s.assign(owner, pat, server, east, 900L).statusCode()).as("change the wage instead").isEqualTo(409);
+        UUID first = s.assignmentAt(pat, east);
+        assertThat(s.endAssignment(owner, pat, first).statusCode()).isEqualTo(200);
+        assertThat(s.assign(owner, pat, server, east, 900L).statusCode()).as("ended rows do not count").isEqualTo(201);
+    }
+
+    @Test
+    void archiveEndsEachJobInTheAuditAndUnlinksTheUser() {
+        UUID pat = s.employee(owner, "Pat", server, east, 800L);
+        UUID westJob = s.assigned(owner, pat, server, west, 950L);
+        UUID eastJob = s.assignmentAt(pat, east);
+        User lead = a.user(merchant);
+        s.linkUser(owner, pat, lead);
+        assertThat(a.call("POST", "/admin/employees/" + pat + "/archive", null, owner).statusCode()).isEqualTo(200);
+        for (UUID job : List.of(eastJob, westJob)) {
+            assertThat(a.count("select count(*) from audit_event where action = 'EMPLOYEE_JOB_ENDED' and entity_id = ?", job))
+                    .as("each ended job is in the audit trail").isEqualTo(1);
+        }
+        assertThat(a.count("select count(*) from employee where id = ? and app_user_id is null", pat))
+                .as("the user can be linked to someone else").isEqualTo(1);
+        UUID sam = s.employee(owner, "Sam", server, east, 800L);
+        s.linkUser(owner, sam, lead);
+    }
+
+    @Test
+    void defaultWageKeepsItsCurrency() {
+        a.db.sql("insert into currency (code, minor_digits) values ('CAD', 2) on conflict do nothing").update();
+        a.db.sql("update location set currency = 'CAD' where id = ?").params(west).update();
+        UUID cook = s.job(owner, "Cook", false, false, false, false, 1500);
+        assertThat(json(a.call("GET", "/admin/jobs/" + cook, null, owner)).get("defaultWageCurrency").asString())
+                .isEqualTo("USD");
+        UUID pat = s.employee(owner, "Pat", cook, east, null);
+        assertThat(s.assign(owner, pat, cook, west, null).statusCode()).as("a USD default is not a CAD wage").isEqualTo(422);
+        assertThat(s.assign(owner, pat, cook, west, 1500L).statusCode()).as("an explicit wage is in the store's currency")
+                .isEqualTo(201);
+        assertThat(a.count("select count(*) from employee_job where employee_id = ? and location_id = ? and currency = 'CAD'",
+                pat, west)).isEqualTo(1);
     }
 }

@@ -2,6 +2,7 @@ package com.squaretoast.admin;
 
 import static com.squaretoast.admin.StaffApi.json;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.squaretoast.admin.AdminFixture.Session;
 import com.squaretoast.admin.AdminFixture.User;
@@ -12,6 +13,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +23,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -211,5 +216,78 @@ class StaffSessionIT {
         assertThat(a.count("select count(*) from employee_job where employee_id = ? and ended_at is null", pat)).isZero();
         assertThat(a.count("select count(*) from audit_event where entity_id = ?", pat)).isEqualTo(before + 1);
         assertThat(a.call("GET", "/admin/employees", null, owner).body()).doesNotContain(pat.toString());
+    }
+
+    // --- B9 audit fixes ---
+
+    @Test
+    void parallelWrongPinsCannotBeatTheLock() throws Exception {
+        String dev = d.enrolledDevice(east).token();
+        String wrong = s.unusedPin();
+        List<Integer> codes = new ArrayList<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(12)) {
+            List<Future<Integer>> calls = new ArrayList<>();
+            for (int i = 0; i < 12; i++) {
+                calls.add(pool.submit(() -> s.signIn(dev, wrong).statusCode()));
+            }
+            for (Future<Integer> f : calls) {
+                codes.add(f.get());
+            }
+        }
+        assertThat(codes.stream().filter(c -> c == 401).count()).as("only five wrong PINs are ever checked: " + codes)
+                .isEqualTo(5);
+        assertThat(codes.stream().filter(c -> c == 429).count()).isEqualTo(7);
+    }
+
+    @Test
+    void signInEndsEarlierSessionOnThatDevice() {
+        String dev = d.enrolledDevice(east).token();
+        String other = d.enrolledDevice(east).token();
+        String first = s.staffToken(dev, patPin);
+        String elsewhere = s.staffToken(other, patPin);
+        String second = s.staffToken(dev, patPin);
+        assertThat(s.whoAmI(dev, first).statusCode()).as("one live session per person per device").isEqualTo(401);
+        assertThat(s.whoAmI(dev, second).statusCode()).isEqualTo(200);
+        assertThat(s.whoAmI(other, elsewhere).statusCode()).as("another device keeps its session").isEqualTo(200);
+    }
+
+    @Test
+    void oldRowsArePurgedOnEveryAttempt() {
+        DeviceFixture.Device dev = d.enrolledDevice(east);
+        String old = s.staffToken(dev.token(), patPin);
+        a.db.sql("update staff_session set created_at = now() - interval '40 days', expires_at = now() - interval '39 days'"
+                + " where token_hash = ?").params(AdminFixture.sha256(old)).update();
+        a.db.sql("insert into staff_pin_attempt(device_id, location_id, at, ok) values (?, ?, now() - interval '40 days', false)")
+                .params(dev.id(), east).update();
+        assertThat(s.signIn(dev.token(), s.unusedPin()).statusCode()).isEqualTo(401);
+        assertThat(a.count("select count(*) from staff_pin_attempt where device_id = ? and at < now() - interval '30 days'",
+                dev.id())).as("a wrong PIN purges too, not only a good one").isZero();
+        assertThat(a.count("select count(*) from staff_session where device_id = ? and expires_at < now() - interval '30 days'",
+                dev.id())).as("long-dead sessions are purged").isZero();
+    }
+
+    @Test
+    void sessionAndAttemptRowsStayInsideOneBusiness() {
+        DeviceFixture.Device dev = d.enrolledDevice(east);
+        UUID otherMerchant = a.merchant();
+        UUID otherStore = a.location(otherMerchant);
+        User o2 = a.user(otherMerchant);
+        a.grant(o2, "OWNER", "MERCHANT", otherMerchant);
+        Session owner2 = a.session(o2);
+        UUID stranger = s.employee(owner2, "Lou", s.job(owner2, "Server", 900), otherStore, null);
+
+        assertThatThrownBy(() -> a.db.sql("""
+                insert into staff_session(id, employee_id, device_id, location_id, token_hash, expires_at)
+                values (?, ?, ?, ?, ?, now() + interval '1 hour')""")
+                .params(UUID.randomUUID(), stranger, dev.id(), east, new byte[32]).update())
+                .as("a person from another business").isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> a.db.sql("""
+                insert into staff_session(id, employee_id, device_id, location_id, token_hash, expires_at)
+                values (?, ?, ?, ?, ?, now() + interval '1 hour')""")
+                .params(UUID.randomUUID(), pat, dev.id(), west, new byte[32]).update())
+                .as("a device at another store").isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> a.db.sql("insert into staff_pin_attempt(device_id, location_id, ok) values (?, ?, false)")
+                .params(dev.id(), otherStore).update())
+                .as("an attempt filed under another store").isInstanceOf(DataIntegrityViolationException.class);
     }
 }

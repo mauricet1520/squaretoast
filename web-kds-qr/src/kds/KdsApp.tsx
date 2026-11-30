@@ -39,6 +39,34 @@ function Mods({ line }: { line: TicketLine }) {
   );
 }
 
+/**
+ * A radio group of buttons: one tab stop, arrow keys move and pick (the ARIA radiogroup pattern). Arrow keys stop
+ * here so they do not also page the board.
+ */
+function RadioRow<V extends string>({ label, value, options, busy, onPick }:
+  { label: string; value: V; options: [V, string][]; busy: boolean; onPick: (v: V) => void }) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const onKeyDown = (e: KeyboardEvent, i: number) => {
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (step === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const next = (i + step + options.length) % options.length;
+    refs.current[next]?.focus();
+    if (!busy) onPick(options[next]![0]);
+  };
+  return (
+    <div class="chips" role="radiogroup" aria-label={label}>
+      {options.map(([v, text], i) => (
+        <button key={v} ref={(el) => { refs.current[i] = el; }} role="radio" aria-checked={value === v} aria-disabled={busy}
+          tabIndex={value === v ? 0 : -1} onKeyDown={(e) => onKeyDown(e, i)} onClick={() => { if (!busy && value !== v) onPick(v); }}>
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** `held` (K5b) is absent from older servers. */
 type Snapshot = { lastSeq: number; serverTime: string; tickets: Ticket[]; held?: Ticket[] };
 
@@ -429,29 +457,21 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
       </header>
       {cloud && displayOpen && (
         <section id="kds-display" class="display-panel" aria-label="Display settings for this screen">
-          <fieldset disabled={savingDisplay}>
+          {/* aria-disabled, not disabled: a disabled button would drop keyboard focus after every change. */}
+          <fieldset>
             <legend>Layout</legend>
-            <div class="chips" role="radiogroup" aria-label="Layout">
-              {(['GRID', 'RAIL'] as const).map((l) => (
-                <button key={l} role="radio" aria-checked={display.layout === l} onClick={() => void saveDisplay({ layout: l })}>
-                  {l === 'GRID' ? 'Grid' : 'Rail'}
-                </button>
-              ))}
-            </div>
+            <RadioRow label="Layout" busy={savingDisplay} value={display.layout}
+              options={[['GRID', 'Grid'], ['RAIL', 'Rail']]} onPick={(layout) => void saveDisplay({ layout })} />
           </fieldset>
-          <fieldset disabled={savingDisplay}>
+          <fieldset>
             <legend>Text size</legend>
-            <div class="chips" role="radiogroup" aria-label="Text size">
-              {(['S', 'M', 'L'] as const).map((d) => (
-                <button key={d} role="radio" aria-checked={display.density === d} onClick={() => void saveDisplay({ density: d })}>
-                  {d === 'S' ? 'Small' : d === 'M' ? 'Medium' : 'Large'}
-                </button>
-              ))}
-            </div>
+            <RadioRow label="Text size" busy={savingDisplay} value={display.density}
+              options={[['S', 'Small'], ['M', 'Medium'], ['L', 'Large']]} onPick={(density) => void saveDisplay({ density })} />
           </fieldset>
-          <fieldset disabled={savingDisplay}>
+          <fieldset>
             <legend>Contrast</legend>
-            <button role="switch" aria-checked={display.highContrast} onClick={() => void saveDisplay({ highContrast: !display.highContrast })}>
+            <button role="switch" aria-checked={display.highContrast} aria-disabled={savingDisplay}
+              onClick={() => void saveDisplay({ highContrast: !display.highContrast })}>
               High contrast
             </button>
           </fieldset>
@@ -501,7 +521,6 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
             const parts = display.layout === 'RAIL' ? splitTicket(t, railRows(viewportH, display.density)) : [t.lines];
             return parts.map((lines, p) => {
               const first = p === 0;
-              const last = p === parts.length - 1;
               return (
             <li key={`${t.courseId}:${p}`} data-slot={first ? slot ?? undefined : undefined}
               aria-current={isSelected && first ? 'true' : undefined} class={first ? cls : `${cls} cont`}>
@@ -538,14 +557,15 @@ function Kitchen({ mode, onSignedOut }: { mode: Mode; onSignedOut: () => void })
                   </li>
                 ))}
               </ul>
-              {last && station === null && stationChips(t).length > 0 && (
+              {first && station === null && stationChips(t).length > 0 && (
                 <ul class="chips" aria-label="Stations">
                   {stationChips(t).map((c) => (
                     <li key={c.station} class={c.done ? 'chip done' : 'chip'}>{c.done ? '✓ ' : ''}{c.station}</li>
                   ))}
                 </ul>
               )}
-              {last && <div class="actions">
+              {/* Bump lives on the numbered first part, the one the cook taps; "cont." columns carry only food. */}
+              {first && <div class="actions">
                 {(() => {
                   const work = mode.kind === 'cloud' ? stationWork(t, station) : null;
                   if (work !== null) {

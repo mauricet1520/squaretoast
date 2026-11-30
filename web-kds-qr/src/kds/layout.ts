@@ -38,8 +38,8 @@ export function splitTicket(t: { lines: readonly TicketLine[]; allergens?: reado
   let used = (t.allergens?.length ?? 0) > 0 ? 1 : 0;
   for (const l of t.lines) {
     const rows = lineRows(l);
-    // A fresh column always takes the line, however tall; otherwise the line moves on when it does not fit.
-    if (used > 0 && used + rows > rowsPerColumn) {
+    // A column with no line yet always takes the line, however tall; otherwise the line moves on when it does not fit.
+    if (parts[parts.length - 1]!.length > 0 && used + rows > rowsPerColumn) {
       parts.push([l]);
       used = rows;
     } else {

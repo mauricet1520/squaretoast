@@ -487,9 +487,13 @@ inline styles are blocked by index.html's CSP (`style-src 'self'`), so check sty
 normal contrast, version 0; PUT with the stored version, 409 STALE_VERSION otherwise). Web: a Display panel (Grid/Rail,
 Small/Medium/Large, High contrast); density sets the root font size so every rem scales; 64 px buttons on the kitchen
 screen; high contrast is a token set (black/white/yellow). Rail columns are top-aligned at natural height, and a ticket
-taller than the screen continues in a "cont." column (Bump on the last part). Browser check at 1080p and 4K: settings
+taller than the screen continues in a "cont." column (Bump stays on the numbered first part). Browser check at 1080p and 4K: settings
 survive a reload; fixed in passing: the 1600 px page cap wasted a 4K screen, and visually-hidden key text in off-screen
 rail columns made the page scroll sideways. The LAN hub has no display endpoint yet, so hub screens keep the defaults.
+Audit fixed: high-contrast late header now light red on black (white on red was under 7:1); the rail pads its scroll
+box so the selection ring and late outline are not clipped; the panel uses aria-disabled while saving (a disabled
+fieldset dropped keyboard focus) and its radio groups take arrow keys with one tab stop; the first rail part is never
+empty; Bump sits on the numbered first part.
 
 ### 10.6 (continued) K5 test lists and audit notes
 

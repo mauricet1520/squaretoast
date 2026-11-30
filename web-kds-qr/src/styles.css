@@ -108,7 +108,7 @@ html[data-density] main { max-width: none; }
 /* Rail: one row of columns scrolling sideways, oldest first; a ticket taller than the screen continues in the next
    column (splitTicket), so no column runs past the bottom. Columns keep their own height so Bump sits under the food. */
 .tickets.rail { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 16.25rem; align-items: start;
-  overflow-x: auto; padding-bottom: 8px; }
+  overflow-x: auto; padding: 12px; margin: -12px; } /* room for the selection ring and late outline inside the scroll box */
 .tickets.rail > .ticket { overflow: hidden; }
 .ticket.cont .ticket-head { border-top: 4px dashed currentColor; }
 .display-panel { display: flex; flex-wrap: wrap; gap: 8px 24px; background: var(--container); border-radius: 16px; padding: 8px 16px 16px; margin-bottom: 16px; }
@@ -117,6 +117,7 @@ html[data-density] main { max-width: none; }
 .display-panel .chips button { min-height: 64px; padding: 0 20px; }
 .display-panel button[role='switch'][aria-checked='true'] { background: var(--primary-container); color: var(--on-primary-container); outline: 2px solid var(--primary); }
 .display-panel .notice { flex-basis: 100%; margin: 0; }
+.display-panel [aria-disabled='true'] { opacity: 0.6; cursor: progress; }
 
 /* High contrast: black and white with yellow accents, at least 7:1 for text on tickets (AAA). */
 :root[data-contrast='high'] {
@@ -134,6 +135,8 @@ html[data-density] main { max-width: none; }
 :root[data-contrast='high'] .hl-red { color: #ff9e9e; }
 :root[data-contrast='high'] .hl-blue { color: #9ec5ff; }
 :root[data-contrast='high'] .ticket.age-late { outline-color: #ff5252; }
+/* Late head: light red on black (about 9:1) with a thick red frame, instead of white on red (under 7:1). */
+:root[data-contrast='high'] .ticket.age-late .ticket-head { background: #000; color: #ff9e9e; border-bottom: 4px solid #ff5252; }
 .ticket {
   background: var(--container-low); border-radius: 16px; padding: 0; overflow: hidden; box-shadow: var(--shadow);
   display: flex; flex-direction: column;

@@ -127,6 +127,74 @@ class EscPosTest {
         assertEquals(listOf("T2", sep(42), "3 x Wings"), lines)
     }
 
+    // ---- Audit (K7a): edge cases a kitchen would misread ----
+
+    @Test
+    fun linesWithNoQuantityAreNotPrinted() {
+        val t = PrintTicket(table = "T3", lines = listOf(PrintLine(0, "Burger"), PrintLine(-1, "Fries"), PrintLine(1, "Soup")))
+        val all = text(EscPos.render(t)).joinToString("\n")
+        assertTrue(all, !all.contains("Burger") && !all.contains("Fries") && all.contains("1 x Soup"))
+    }
+
+    @Test
+    fun blankAllergensAreDroppedAndAnAllBlankListPrintsNoBlock() {
+        val t = PrintTicket(table = "T3", allergens = listOf("", " "), lines = listOf(PrintLine(1, "Soup", allergens = listOf("", "Milk"))))
+        val lines = text(EscPos.render(t)).filter { it.isNotEmpty() }
+        assertEquals(listOf("T3", sep(42), "1 x Soup", "    ALLERGY: Milk"), lines)
+    }
+
+    @Test
+    fun aLongAllergenBlockIndentsItsSecondRowAndKeepsEveryAllergen() {
+        val names = listOf("Tree nuts", "Peanuts", "Milk", "Eggs", "Sesame", "Shellfish")
+        val t = PrintTicket(table = "T3", allergens = names, lines = listOf(PrintLine(1, "Soup")))
+        val lines = text(EscPos.render(t, width = 32))
+        val start = lines.indexOfFirst { it.startsWith("*** ALLERGY: ") }
+        val block = lines.subList(start, lines.indexOfFirst { it.startsWith("1 x ") } - 1)
+        assertTrue(block.toString(), block.size > 1 && block.drop(1).all { it.startsWith("    ") })
+        val joined = block.joinToString(" ")
+        names.forEach { assertTrue(it, joined.contains(it)) }
+        assertTrue(block.all { it.length <= 32 })
+    }
+
+    @Test
+    fun aLongTableNameKeepsCourseAndNumberTogetherOnTheirOwnRow() {
+        val t = PrintTicket(table = "Patio table 12", courseNo = 2, lines = listOf(PrintLine(1, "Soup")))
+        val lines = text(EscPos.render(t, width = 32))
+        assertEquals(listOf("Patio table 12", "Course 2"), lines.subList(0, 2))
+    }
+
+    @Test
+    fun aBlankNotePrintsNothing() {
+        val t = PrintTicket(table = "T3", lines = listOf(PrintLine(1, "Soup", note = "  ")))
+        assertEquals(listOf("T3", sep(42), "1 x Soup"), text(EscPos.render(t)).filter { it.isNotEmpty() })
+    }
+
+    @Test
+    fun eachHighlightHasItsOwnMarkerInOrderAndVipIsReversed() {
+        val t = PrintTicket(table = "T3", priority = PrintPriority.VIP, lines = listOf(PrintLine(1, "Steak", listOf(
+            PrintModifier("Rare", PrintHighlight.BOLD), PrintModifier("Peppercorn", PrintHighlight.BLUE),
+            PrintModifier("No salt", PrintHighlight.RED), PrintModifier("Side salad"),
+        ))))
+        val b = EscPos.render(t)
+        val lines = text(b)
+        val i = lines.indexOf("1 x Steak")
+        assertEquals(listOf("    > Rare", "    * Peppercorn", "    !! No salt", "    - Side salad"), lines.subList(i + 1, i + 5))
+        val vip = bytes(0x1D, 0x42, 0x01, " VIP ", 0x1D, 0x42, 0x00)
+        assertTrue(b.toList().windowed(vip.size).any { it == vip.toList() })
+    }
+
+    @Test
+    fun controlCharactersAndEmojiNeverReachThePrinterAsText() {
+        assertEquals("a b c?d", EscPos.plain("a\tb\nc\u001Bd"))
+        assertEquals("Taco ?", EscPos.plain("Taco 🌮"))
+        assertEquals("No table", text(EscPos.render(PrintTicket(table = null)))[0])
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun anUnknownPrinterWidthIsRejected() {
+        EscPos.render(PrintTicket(table = "T1"), width = 10)
+    }
+
     @Test
     fun aWidePrinterUses48Columns() {
         val t = PrintTicket(table = "T2", lines = listOf(PrintLine(1, "Soup")))

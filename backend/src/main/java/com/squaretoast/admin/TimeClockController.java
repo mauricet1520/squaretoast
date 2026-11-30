@@ -213,10 +213,12 @@ class TimeClockController {
         String reason = null;
         boolean applied = false;
         UUID entry = null;
+        Open open = openEntry(person);
         if (at.isAfter(now.plus(FUTURE_SLACK))) {
             reason = "in the future";
+        } else if (locked(device.locationId(), at) || (open != null && locked(device.locationId(), open.clockIn()))) {
+            reason = "pay period locked"; // the same wall the manager edits hit
         } else {
-            Open open = openEntry(person);
             switch (kind) {
                 case IN -> {
                     UUID assignment = assignmentHere(person, device.locationId(), body.jobId());
@@ -290,6 +292,15 @@ class TimeClockController {
 
     private static String slack() {
         return SESSION_SLACK.toMinutes() + " minutes";
+    }
+
+    /** On or before the business's lock date, in its own time zone. */
+    private boolean locked(UUID store, Instant at) {
+        return db.sql("""
+                select count(*) from merchant m join location l on l.merchant_id = m.id
+                where l.id = ? and m.time_locked_through is not null
+                  and (?::timestamptz at time zone m.timezone)::date <= m.time_locked_through""")
+                .params(store, Timestamp.from(at)).query(Long.class).single() > 0;
     }
 
     /** Serializes every punch for one person, so two cannot both see "not clocked in". */

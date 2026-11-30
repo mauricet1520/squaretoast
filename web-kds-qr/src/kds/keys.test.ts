@@ -110,6 +110,23 @@ describe('reselect (selection follows the ticket, not the position)', () => {
   it('stays empty when nothing was selected', () => {
     expect(reselect(['a'], ['a', 'b'], null)).toBeNull();
   });
+
+  // Browser check: a bumped ticket turns READY and sorts to the end, off the page; a second Enter then did nothing.
+  const twelve = Array.from({ length: 12 }, (_, i) => `c${i + 1}`);
+  const c3ToEnd = [...twelve.filter((id) => id !== 'c3'), 'c3'];
+
+  it('hands the selection to the ticket now in its place when its ticket moves off the page', () => {
+    expect(reselect(twelve, c3ToEnd, 'c3', 0)).toBe('c4');
+  });
+
+  it('keeps the ticket when it moves but stays on the page', () => {
+    expect(reselect(['a', 'b', 'c'], ['b', 'c', 'a'], 'a', 0)).toBe('a');
+    expect(reselect(twelve, [...twelve.filter((id) => id !== 'c10'), 'c10'], 'c10', 9)).toBe('c10');
+  });
+
+  it('keeps the ticket when it was not on the page to begin with', () => {
+    expect(reselect(twelve, c3ToEnd, 'c3', 9)).toBe('c3');
+  });
 });
 
 describe('pageFrom (paging clamps at both ends)', () => {

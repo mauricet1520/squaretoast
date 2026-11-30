@@ -287,6 +287,11 @@ public final class DeviceFixture {
         return send("PUT", "/kds/display", json, token);
     }
 
+    /** K9: the kitchen's load and the quote it gives. */
+    public HttpResponse<String> kitchenLoad(@Nullable String token) {
+        return send("GET", "/kitchen/load", null, token);
+    }
+
     public HttpResponse<String> board(@Nullable String token) {
         return send("GET", "/kds/board", null, token);
     }

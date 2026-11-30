@@ -152,6 +152,7 @@ class PrepFireIT {
         assertThat(List.of(state(steak), state(salad), state(bread))).containsOnly("DONE");
         d.transition(kds.token(), mains, "RECALL", "READY");
         assertThat(offset(salad)).isEqualTo(360);
+        assertThat(List.of(state(steak), state(salad), state(bread))).containsOnly("COOKING"); // audit: recall restarts all
     }
 
     @Test
@@ -159,6 +160,7 @@ class PrepFireIT {
         d.transition(kds.token(), mains, "FIRE", "HOLD");
         Instant fired = firedAt();
         JsonNode lines = body(d.board(kds.token())).get("tickets").get(0).get("lines");
+        assertThat(lines).hasSize(3); // audit: the loop below must have something to check
         for (JsonNode l : lines) {
             JsonNode task = l.get("tasks").get(0);
             if (l.get("name").asString().equals("Salad")) {
@@ -183,5 +185,10 @@ class PrepFireIT {
             assertThat(Duration.between(due, Instant.now())).isLessThan(Duration.ofSeconds(3));
         }
         assertThat(state(salad)).isEqualTo("COOKING");
+        // audit: and never early, on the database clock that set fire_at
+        assertThat(d.count("""
+                select count(*) from kitchen_task_event e join kitchen_task t on t.id = e.task_id
+                join order_line l on l.id = t.order_line_id
+                where l.menu_item_id = ? and e.to_state = 'COOKING' and e.at < t.fire_at""", salad)).isZero();
     }
 }

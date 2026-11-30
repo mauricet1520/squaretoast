@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TicketLine } from './board';
-import { lineStartsAt, startsIn } from './prep';
+import { lineStartsAt, lineWaiting, startsIn } from './prep';
 
 const task = (station: string, state: 'WAITING' | 'COOKING' | 'DONE', startsAt: string | null = null) =>
   ({ stationId: 'id-' + station, station, state, startsAt });
@@ -19,6 +19,21 @@ describe('lineStartsAt (K8: when a waiting item starts)', () => {
     expect(lineStartsAt(line([task('Cold', 'WAITING', null)]), 'Cold')).toBeNull();
     expect(lineStartsAt(line([task('Cold', 'WAITING', '2026-11-30T18:06:00Z')]), 'Grill')).toBeNull();
     expect(lineStartsAt({ lineId: 'l', name: 'x', qty: 1, station: null, modifiers: [] }, null)).toBeNull();
+  });
+});
+
+// Audit: on expo a line with one station cooking and one still waiting is not "waiting" (it is being cooked).
+describe('lineWaiting (dim the item only when nothing of it is cooking yet)', () => {
+  it('at a station: its own task is waiting', () => {
+    const l = line([task('Cold', 'WAITING', '2026-11-30T18:06:00Z'), task('Grill', 'COOKING')]);
+    expect(lineWaiting(l, 'Cold')).toBe(true);
+    expect(lineWaiting(l, 'Grill')).toBe(false);
+  });
+
+  it('on expo: only when every task is waiting', () => {
+    expect(lineWaiting(line([task('Cold', 'WAITING', '2026-11-30T18:06:00Z'), task('Grill', 'COOKING')]), null)).toBe(false);
+    expect(lineWaiting(line([task('Cold', 'WAITING', '2026-11-30T18:06:00Z'), task('Grill', 'WAITING', 'x')]), null)).toBe(true);
+    expect(lineWaiting({ lineId: 'l', name: 'x', qty: 1, station: null, modifiers: [] }, null)).toBe(false);
   });
 });
 

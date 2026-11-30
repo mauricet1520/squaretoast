@@ -613,66 +613,123 @@ Open questions for the owner:
   - a job's default wage carries its currency (`job.currency`, API `defaultWageCurrency`); using it at a store in another currency is 422.
 - Still open: `squaretoast.pin.require-key=true` must be set in production config (like MFA); `appUserId` cannot be unlinked by PATCH yet (only archive clears it); a job's default wage of 0 means a caller without WAGE_EDIT cannot add that job (the floor check refuses it, by design); kds-ops migrations must be renumbered after V20 before that branch merges.
 
-## 16. B10 time clock and edits (DRAFT, not approved)
+## 16. B10 time clock and edits (DRAFT, not approved; reviewed 2026-11-30)
 
-Why: B9 gave us real people with jobs and wages, but nobody can clock in. Toast and Square both clock staff in on the POS with their passcode, track breaks, let managers fix missed punches with a record of who changed what, and work out overtime across the week [T7][S3]. Tip pools (B11) and the labor report (B16) need hours to split and show.
+Why: B9 gave us real people with jobs and wages, but nobody can clock in yet. Toast and Square both let staff clock in on the POS with their passcode and track breaks [T7][S3]. Managers can fix missed punches, with a record of who changed what. Both work out overtime across the week. Tip pools (B11) and the labor report (B16) need these hours.
 
-- **Time entry:** `time_entry(id, employee_id, employee_job_id, location_id, clock_in, clock_out, source, device_id, client_id, voided_at, version)`.
-  - `employee_job_id` fixes the job, store and wage at the time worked. Ended assignments keep their entries.
-  - `client_id` is a UUID made by the POS. A retried or replayed punch with the same id returns the same entry (the Android outbox is offline-first). Unique on `(device_id, client_id)`.
-  - At most one open entry per person across the business (a partial unique index), so nobody is clocked in at two stores.
-  - Entries are never deleted. A manager voids one, with a reason, and it drops out of totals.
-- **Breaks:** `time_break(id, time_entry_id, started_at, ended_at, paid, client_id)`. Unpaid breaks come off the hours; paid breaks (under 20 minutes under the FLSA) stay on. A break must fall inside its entry.
-- **POS API** (device token plus `X-Staff-Token` from B9):
-  - `GET /device/time-clock` returns the person's status here: open entry, open break, and which jobs they may clock in as;
-  - `POST /device/time-clock/in {clientId, jobId?, at?}`. `jobId` is needed only when the person has more than one job at this store. 409 if they are already in, anywhere;
-  - `POST /device/time-clock/out {clientId, at?}`, plus `/break/start` and `/break/end` in the same shape. Clocking out ends an open break;
-  - `at` is the punch time from an offline device. It is taken only if it is no later than the server's clock plus 2 minutes, no older than 24 hours, and after the person's last punch. Otherwise 422, and the manager fixes it. Live punches use the server's clock;
-  - clocking in needs an open assignment here, a live staff session, and the person not archived. No permission is needed: everyone may clock themselves in.
+- **Wage history (fixes B9):**
+  - today a wage change updates `employee_job` in place, so it would reprice past weeks;
+  - B10 adds `employee_job.started_at`, plus `employee_job_rate(employee_job_id, effective_from, wage_cents, tipped, overtime_exempt)`, which is append-only;
+  - B9's wage and job PATCH now writes a new rate row instead of overwriting;
+  - when an entry is clocked in or edited, it copies the rate in force, the job's tipped flag and the store's minimum wage onto itself. Old weeks never change when a wage changes.
+- **Overtime exempt:**
+  - `overtime_exempt` lives on the rate row (default false; MERCHANT scope and `WAGE_EDIT` to set it);
+  - exempt people clock in, but the overtime preview skips them;
+  - `is_manager` does not mean exempt.
+- **Time entry:** `time_entry(id, employee_id, employee_job_id, location_id, clock_in, clock_out, source ('POS','OFFLINE','ADMIN'), device_id, device_time, received_at, needs_review, review_reason, voided_at, void_reason, version)` and a snapshot of the rate.
+  - The store always comes from the device, never from the request body.
+  - At most one open entry per person across the business (a partial unique index; a clash is 409, not 500).
+  - Entries are never deleted. Voided ones drop out of totals.
+  - Database triggers, following the V20 pattern:
+    - the entry's store and person match its assignment;
+    - the device is at that store;
+    - everything belongs to one business;
+    - clock-in lock: clocking in takes the assignment and person rows `FOR SHARE`, so it cannot race with ending a job or archiving.
+- **Breaks:** `time_break(id, time_entry_id, started_at, ended_at, declared_unpaid)`. Breaks lie inside their entry and never overlap (a trigger checks).
+  - The server decides pay, not the device:
+    - a break of 20 minutes or less is paid work time, whatever the flag says;
+    - a break is unpaid only when it lasts 30 minutes or more and is declared unpaid;
+    - a break of 21 to 29 minutes sets `needs_review`.
+- **Punch idempotency:** `punch(device_id, client_id, kind, body_hash, result)`, where kind is in, out, break start or break end.
+  - A replay with the same id and body returns the stored result, even after a manager edit or void.
+  - The same id with a different body is 409.
+- **POS API** (device token plus the B9 `X-Staff-Token`):
+  - `GET /device/time-clock` shows the person's status here, and which jobs they may clock in as;
+  - `POST /device/time-clock/in {clientId, jobId?}`, `/out`, `/break/start` and `/break/end`. Live punches use the server's clock; `at` is ignored. `jobId` is needed only when the person has more than one job here;
+  - clocking in needs an open assignment here, a live staff session, and the person not archived. No permission is needed;
+  - no POS edit path in B10. `TIME_EDIT` reaches the POS through the PIN (B9 `POS_SAFE`), but B10 gives it nothing there to do.
+- **Offline punches:**
+  - `POST /device/time-clock/offline {clientId, employeeId, kind, deviceTime, queuedAt}` uses the device token alone, because a staff token may expire before the replay;
+  - accepted only if that person had a staff session on this device covering `deviceTime` (allowing 15 minutes either side);
+  - never refused for timing. A punch is stored as `source=OFFLINE` with both times. It sets `needs_review` when the gap between device and server time is over 5 minutes, when it overlaps another entry, or when it arrives out of order. A manager resolves these;
+  - so the Android outbox never jams on a punch the server cannot place;
+  - refused (409, final; the outbox drops it) only when there is no session for that person on that device in the window.
 - **Manager edits (admin API):**
-  - `GET /admin/time-entries?location=&from=&to=&employee=` needs `TIME_EDIT` or `REPORTS_LABOR` at that store. Wages show only with `WAGE_EDIT`, as in B9;
-  - `POST /admin/time-entries` adds a missed shift; `PATCH /admin/time-entries/{id}` (If-Match) changes times, job or breaks; `POST /{id}/void` voids one. Each needs `TIME_EDIT` at the entry's store and a `reason` (1–200 characters);
-  - each edit is audited with before, after and the reason (`TIME_ENTRY_ADDED`, `_CHANGED`, `_VOIDED`);
-  - nobody edits their own time, whatever their rights. This is a common payroll fraud control, and Toast logs who edited [T7];
-  - an entry cannot be moved to a job the person did not hold on that day, or to a store outside the editor's scope;
-  - entries in a closed tip pool's window are locked (409) once B11 lands. B10 leaves a hook only.
-- **Ending a job or archiving a person while clocked in** is refused (409): clock them out first. A silent auto clock-out would make up a time.
+  - `GET /admin/time-entries?location=&from=&to=&employee=&needsReview=` needs `TIME_EDIT` or `REPORTS_LABOR` at that store. Wages show only with `WAGE_EDIT`;
+  - `POST /admin/time-entries` adds a missed shift, `PATCH /{id}` (If-Match) changes it, and `POST /{id}/void` voids it. Each needs `TIME_EDIT` at the entry's store, at both stores for a move, and a `reason` of 1 to 200 characters;
+  - every change is audited with before, after and the reason;
+  - nobody edits their own time. "Self" means the editor's linked person (`employee.app_user_id`). That covers adding for yourself, and moving an entry to or from yourself;
+  - you may not edit someone whose linked user holds rights you lack at that store (the §6 rule, as in B9's PIN reset);
+  - an entry may only point at an assignment that was open on that day and at a store in the editor's scope;
+  - **pay period lock:** a `merchant.time_locked_through` date (MERCHANT scope, audited). Entries on or before it are 409. B11 will also lock closed tip-pool windows.
+- **Ending a job or archiving while clocked in** is refused (409). A manager closes the open entry first (PATCH with a reason). A silent auto clock-out would make up a time.
+- **Forgotten clock-outs:** an entry open over 16 hours sets `needs_review` and shows on the manager's list. The week preview refuses (409) while an entry in the week is still open.
 - **Workweek and overtime:**
-  - the workweek is fixed per business: `merchant.workweek_start_dow` (default Sunday) at 00:00 in the business's home time zone (`merchant.timezone`, new, defaulting to the first store's zone). Under the FLSA the week must be a fixed 168 hours, and hours at every store of one employer add up;
-  - an entry counts in the week where it starts, split at the week boundary if it spans one;
-  - weekly overtime: hours over 40 in the week, across all stores and jobs;
-  - pay preview (`GET /admin/labor/week?location=&weekStart=`, `REPORTS_LABOR` for hours, `WAGE_EDIT` for pay). For one job: `OvertimeCalculator` as it is. For several jobs: the FLSA regular rate is the weighted average across all of the week's jobs, and a tipped job counts at its full minimum wage (CLAUDE.md 5). The overtime premium is 0.5 × that rate × overtime hours, rounded up once, in the worker's favour. A new `RegularRateCalculator` lives in `domain/labor`, with tests first;
-  - money is `long` cents and hours are whole minutes, rounded only once at the end.
-- **Not in B10:** state daily overtime (CA, AK, NV, CO), split-shift and spread-of-hours pay, schedules, auto clock-out, geofencing, payroll export. These are listed in §2 as gaps.
+  - `merchant.timezone` is new, required, and set by the B10 migration from the business's stores. If they disagree, the migration fails and asks.
+  - `merchant.workweek_start_dow` defaults to Sunday. Changing either needs MERCHANT scope, is audited, and takes effect only from the next week start (`workweek_effective_from`). Then past weeks never move, and the week cannot be shifted to dodge overtime.
+  - Weeks run from local midnight to local midnight, but hours are worked out from real elapsed time. A DST week has 167 or 169 hours.
+  - An entry that spans a week boundary is split there.
+  - Weekly overtime is the hours over 40 in the week, across all stores and jobs of the business.
+  - Time is kept in seconds and rounded once, on the final cents. `OvertimeCalculator` takes seconds instead of `hoursX100`, with tests changed first.
+  - **Regular rate:**
+    - for each rate row worked in the week, take the wage, or for a tipped row the full minimum wage of that entry's own store;
+    - weight these by the seconds worked;
+    - the overtime premium is 0.5 × the regular rate × overtime hours, rounded up once in the worker's favour;
+    - it lives in a new `RegularRateCalculator` in `domain/labor`;
+    - bonuses, shift differentials and paid-out service charges are not modelled yet, so the preview says "excludes bonuses and service charges".
+  - Preview: `GET /admin/labor/week?location=&weekStart=`. Hours need `REPORTS_LABOR`, pay needs `WAGE_EDIT`.
+- **Not in B10:** state daily overtime (CA, AK, NV, CO), meal and rest-break premiums, split-shift and spread-of-hours pay, bonuses in the regular rate, schedules, auto clock-out, geofencing, payroll export. These are listed in §2 as gaps.
 
 **Tests (RED first):**
 - `TimeClockIT`:
   - `punchInTwiceIsIdempotentByClientId`;
+  - `sameClientIdDifferentBodyIs409`;
+  - `parallelClockInsGiveOne201AndOne409`;
   - `cannotBeClockedInAtTwoStores`;
   - `needsJobWhenPersonHasSeveral`;
-  - `offlinePunchTimeBoundsChecked`;
-  - `breakInsideEntryAndUnpaidBreakNotCounted`;
+  - `noJobHereOrArchivedOrOtherDeviceTokenRefused`;
+  - `liveAtIgnored`;
   - `endingJobWhileClockedInRefused`.
+- `OfflinePunchIT`:
+  - `replayAfterStaffTokenExpiryAccepted`;
+  - `noSessionInWindowRefused`;
+  - `outOfOrderAndOverlapFlaggedNotRefused`;
+  - `replayAfterVoidReturnsStoredResult`.
+- `BreakIT`:
+  - `twentyMinuteBreakIsPaidWhateverTheFlag`;
+  - `thirtyMinuteDeclaredBreakUnpaid`;
+  - `twentyFiveMinuteBreakNeedsReview`;
+  - `breakOutsideEntryOrOverlappingRefused`.
 - `TimeEditIT`:
   - `editRequiresTimeEditAndIsAudited`;
-  - `cannotEditOwnTime`;
+  - `cannotEditOwnTimeOrRepointToSelf`;
+  - `cannotEditSomeoneWithMoreRights`;
   - `reasonRequired`;
+  - `lockedPeriodIs409`;
   - `voidKeepsRowAndDropsFromTotals`;
   - `wagesHiddenWithoutWageEdit`;
-  - `otherStoreEntryIs404`.
+  - `otherStoreEntryIs404`;
+  - `crossMerchantRowsRefusedByTrigger`.
 - `OvertimeIT`:
   - `workweekOvertimeOnFullMinimumWageNotCashWage`;
   - `hoursAtTwoStoresAddUp`;
+  - `twoStatesUseEachStoresMinimum`;
+  - `wageChangeDoesNotRepriceOldWeek`;
   - `entrySpanningWeekBoundaryIsSplit`;
-  - `weekFollowsMerchantTimezoneAcrossDst`.
+  - `springForwardAndFallBackWeeks`;
+  - `exemptPersonSkipped`;
+  - `openEntryBlocksPreview`.
 - `RegularRateCalculatorTest`:
   - `blendedRateAcrossTwoJobs`;
-  - `tippedJobCountsAtFullMinimum`;
+  - `oneJobTwoWagesInAWeek`;
+  - `tippedRowCountsAtFullMinimum`;
+  - `oneSecondOverFortyHours`;
   - `roundsUpOnceInWorkersFavour`.
 
 **Open questions for the owner:**
-1. Workweek: one per business, starting Sunday at midnight in the business's home time zone (draft)? Or one per store?
-2. Offline punch times: trust the device's clock within 2 minutes ahead and 24 hours back (draft)? Or always flag them for a manager to approve?
+1. Workweek: one per business, starting Sunday at midnight in the business's time zone (draft)? Or one per store?
+2. Offline punches: accept them and flag the odd ones for a manager (draft)? Or have a manager approve every offline punch?
 3. No one edits their own time, owners included (draft)? Or let owners edit their own?
-4. Weighted-average regular rate for people with several jobs (draft, what the FLSA requires)? Or the simpler "overtime at the rate of the job worked", which is allowed only by prior agreement?
+4. Weighted-average regular rate for people with several jobs (draft; this is what the FLSA requires by default)?
 5. Is state daily overtime (CA and others) needed before launch, or can it be a later slice? Toast supports it, so it is a parity gap.
+6. Flag entries left open for 16 hours (draft)? Or use a different limit?

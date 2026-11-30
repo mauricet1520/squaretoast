@@ -1,9 +1,6 @@
 package com.squaretoast.admin;
 
 import com.squaretoast.device.DevicePrincipal;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
@@ -43,7 +40,6 @@ class StaffSessionController {
 
     static final String HEADER = "X-Staff-Token";
     private static final Pattern PIN = Pattern.compile("[0-9]{6}");
-    private static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9_-]{43}");
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final int DEVICE_LIMIT = 5;
     private static final int STORE_ALERT = 20;
@@ -57,18 +53,18 @@ class StaffSessionController {
 
     private record Found(UUID employeeId, String displayName, @Nullable UUID appUserId) {}
 
-    private record Live(UUID id, UUID employeeId, String displayName, @Nullable UUID appUserId, Instant expiresAt) {}
-
     private final JdbcClient db;
     private final AdminAccess access;
     private final AuditLog audit;
     private final Pins pins;
+    private final StaffSessions sessions;
 
-    StaffSessionController(JdbcClient db, AdminAccess access, AuditLog audit, Pins pins) {
+    StaffSessionController(JdbcClient db, AdminAccess access, AuditLog audit, Pins pins, StaffSessions sessions) {
         this.db = db;
         this.access = access;
         this.audit = audit;
         this.pins = pins;
+        this.sessions = sessions;
     }
 
     @PostMapping(path = "/device/staff-session", version = "1")
@@ -110,7 +106,7 @@ class StaffSessionController {
         Instant expires = db.sql("""
                 insert into staff_session(id, employee_id, device_id, location_id, token_hash, expires_at)
                 values (?, ?, ?, ?, ?, now() + interval '12 hours') returning expires_at""")
-                .params(UUID.randomUUID(), found.employeeId(), device.deviceId(), device.locationId(), sha256(token))
+                .params(UUID.randomUUID(), found.employeeId(), device.deviceId(), device.locationId(), StaffSessions.sha256(token))
                 .query((rs, n) -> rs.getTimestamp("expires_at").toInstant()).single();
         SessionView v = new SessionView(found.employeeId(), found.displayName(), jobs(found.employeeId(), device.locationId()),
                 permissions(found.appUserId(), merchant, device.locationId()), token, expires);
@@ -120,7 +116,7 @@ class StaffSessionController {
     @GetMapping(path = "/device/staff-session", version = "1")
     ResponseEntity<SessionView> whoAmI(@RequestAttribute(DevicePrincipal.ATTRIBUTE) DevicePrincipal device,
                                        @RequestHeader(name = HEADER, required = false) @Nullable String token) {
-        Live s = live(device, token);
+        StaffSessions.Live s = sessions.live(device, token);
         if (s == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
@@ -133,31 +129,12 @@ class StaffSessionController {
     @DeleteMapping(path = "/device/staff-session", version = "1")
     ResponseEntity<Void> signOut(@RequestAttribute(DevicePrincipal.ATTRIBUTE) DevicePrincipal device,
                                  @RequestHeader(name = HEADER, required = false) @Nullable String token) {
-        Live s = live(device, token);
+        StaffSessions.Live s = sessions.live(device, token);
         if (s == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
         db.sql("update staff_session set revoked_at = now() where id = ?").params(s.id()).update();
         return ResponseEntity.noContent().build();
-    }
-
-    /** The live session for this token on this device: not revoked or expired, person not archived, still has a job here. */
-    private @Nullable Live live(DevicePrincipal device, @Nullable String token) {
-        if (token == null || !TOKEN.matcher(token).matches()) {
-            return null;
-        }
-        return db.sql("""
-                select s.id, s.employee_id, e.display_name, e.app_user_id, s.expires_at from staff_session s
-                join employee e on e.id = s.employee_id
-                where s.token_hash = ? and s.device_id = ? and s.location_id = ? and s.revoked_at is null and s.expires_at > now()
-                  and e.archived_at is null
-                  and exists (select 1 from employee_job a where a.employee_id = e.id and a.location_id = s.location_id
-                              and a.ended_at is null)""")
-                .params(sha256(token), device.deviceId(), device.locationId())
-                .query((rs, n) -> new Live(rs.getObject("id", UUID.class), rs.getObject("employee_id", UUID.class),
-                        rs.getString("display_name"), rs.getObject("app_user_id", UUID.class),
-                        rs.getTimestamp("expires_at").toInstant()))
-                .optional().orElse(null);
     }
 
     /** Drops this device's attempts and dead sessions older than 30 days; they no longer drive any lock or answer. */
@@ -228,13 +205,5 @@ class StaffSessionController {
 
     private UUID merchantOf(UUID location) {
         return db.sql("select merchant_id from location where id = ?").params(location).query(UUID.class).single();
-    }
-
-    private static byte[] sha256(String s) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
     }
 }

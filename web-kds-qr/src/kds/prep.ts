@@ -12,6 +12,15 @@ export function lineStartsAt(l: TicketLine, station: string | null): string | nu
   return times[0] ?? null;
 }
 
+/**
+ * K8: whether to dim the item as not started. At a station: its own task is waiting. On expo: every task is
+ * waiting; one station already cooking means the item is under way.
+ */
+export function lineWaiting(l: TicketLine, station: string | null): boolean {
+  const mine = (l.tasks ?? []).filter((k) => station === null || k.station === station);
+  return mine.length > 0 && mine.every((k) => k.state === 'WAITING');
+}
+
 /** Whole seconds until {@code startsAtIso} on the server's clock, rounded up (never 0 while still waiting), floored at 0. */
 export function startsIn(startsAtIso: string, clientNowMs: number, skew: number): number {
   return Math.max(0, Math.ceil((Date.parse(startsAtIso) - (clientNowMs - skew)) / 1000));

@@ -181,9 +181,9 @@ html[data-density] main { max-width: none; }
 @media (prefers-color-scheme: dark) { .hl-blue { color: #93b4ff; } }
 .mods { color: var(--on-surface-variant); font-size: 0.9rem; padding-left: 28px; }
 /* K8: an item waiting for its prep-time start: dimmed name plus a "Starts in" countdown. */
-.lines li.waiting > .qty, .lines li.waiting { color: var(--on-surface-variant); }
+.lines .item.waiting, .lines .item.waiting .qty { color: var(--on-surface-variant); }
 .starts { font-weight: 600; font-variant-numeric: tabular-nums; padding-left: 28px; font-size: 0.9rem; }
-.starts::before { content: '\23F1  '; }
+.starts::before { content: '\23F1  ' / ''; } /* decorative: screen readers hear only "Starts in" */
 .actions { display: flex; gap: 8px; padding: 0 16px 16px; }
 .actions:empty { display: none; }
 .actions button { flex: 1; }

@@ -613,7 +613,7 @@ Open questions for the owner:
   - a job's default wage carries its currency (`job.currency`, API `defaultWageCurrency`); using it at a store in another currency is 422.
 - Still open: `squaretoast.pin.require-key=true` must be set in production config (like MFA); `appUserId` cannot be unlinked by PATCH yet (only archive clears it); a job's default wage of 0 means a caller without WAGE_EDIT cannot add that job (the floor check refuses it, by design); kds-ops migrations must be renumbered after V20 before that branch merges.
 
-## 16. B10 time clock and edits (DRAFT, not approved; reviewed 2026-11-30)
+## 16. B10 time clock and edits (approved 2026-11-30 with the drafted defaults: one Sunday workweek per business, offline punches accepted and flagged, nobody edits own time, weighted-average regular rate, state daily overtime later, flag entries open 16 hours)
 
 Why: B9 gave us real people with jobs and wages, but nobody can clock in yet. Toast and Square both let staff clock in on the POS with their passcode and track breaks [T7][S3]. Managers can fix missed punches, with a record of who changed what. Both work out overtime across the week. Tip pools (B11) and the labor report (B16) need these hours.
 

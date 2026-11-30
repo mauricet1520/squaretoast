@@ -733,3 +733,35 @@ Why: B9 gave us real people with jobs and wages, but nobody can clock in yet. To
 4. Weighted-average regular rate for people with several jobs (draft; this is what the FLSA requires by default)?
 5. Is state daily overtime (CA and others) needed before launch, or can it be a later slice? Toast supports it, so it is a parity gap.
 6. Flag entries left open for 16 hours (draft)? Or use a different limit?
+
+### B10 as built (audit and security review 2026-11-30)
+- Built in three steps, each with its tests committed first:
+  - B10a: `RegularRateCalculator`;
+  - B10b: V21, the POS clock, breaks, wage history and offline punches;
+  - B10c: manager edits, the lock, the punch review list and the week preview.
+  - V22 and the audit fixes followed.
+- Audit fixes:
+  - offline punches respect the pay-period lock;
+  - an offline punch held more than 12 hours is flagged (device times are the client's word, the age is the server's);
+  - a backdated offline IN that would run across a closed entry is kept for review;
+  - a clock-out of an entry that started in a locked period is allowed but flagged;
+  - the database refuses an open entry on an ended job or for an archived person;
+  - punch ids include the person;
+  - a tipped worker paid at or above the minimum takes no tip credit (their wage is the regular rate);
+  - the week has one currency (422 if mixed) and returns it;
+  - the entry list filters by `employee` and `needsReview`;
+  - edits lock the person before the entry, the same order punches use, so the two never deadlock.
+- Security review: nothing at 8 or above. Two offline-punch candidates scored 3/10. Offline punches use the device token alone, by design, so the trust rests on the enrolled device.
+- Differences from the plan:
+  - `OvertimeCalculator` is unchanged. `RegularRateCalculator` works in seconds and covers both one job and many.
+  - A manager may add a shift before the assignment's `started_at`. A new hire's missed first shift would otherwise be impossible to add. The rate used is the latest one when no rate was in force yet.
+  - Breaks are made on the POS only. There is no admin break editing yet.
+  - The timezone and workweek-day change endpoint and `workweek_effective_from` are not built. Until they are, only the migration sets them, so they cannot be shifted to dodge overtime.
+  - Moving an entry to another store is not supported. Changing the job stays at the same store.
+- Still open:
+  - a live replay after the staff token expires gets 401, not the stored result;
+  - no database exclusion constraint on overlapping entries (it would need `btree_gist`); the API checks overlap;
+  - `merchant.timezone` defaults to New York for a business with no stores;
+  - a PATCH re-snapshots the current state minimum wage;
+  - a partly exempt week reports `exempt` as true, and its overtime covers only non-exempt time;
+  - the week shows total hours across all of a person's stores, including stores the caller cannot see (pay is hidden unless the caller has WAGE_EDIT at each).

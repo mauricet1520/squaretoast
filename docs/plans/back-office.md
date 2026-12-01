@@ -765,3 +765,45 @@ Why: B9 gave us real people with jobs and wages, but nobody can clock in yet. To
   - a PATCH re-snapshots the current state minimum wage;
   - a partly exempt week reports `exempt` as true, and its overtime covers only non-exempt time;
   - the week shows total hours across all of a person's stores, including stores the caller cannot see (pay is hidden unless the caller has WAGE_EDIT at each).
+
+## 17. B11 tip pools: policy, preview and close (draft, pending approval)
+
+Why: B10 gives real hours, and the FLSA pool rules already live in the database (V1–V3, V19), but nothing builds a pool. Toast Tips Manager pools tips by hours or job points and shows a preview before payout [T9][T10]. B11 lets a manager set a store's pool rule, preview the split, and close a day so the shares become frozen payroll history.
+
+- **One business day, one rule:** a day is local midnight to local midnight in the store's `location.timezone` (real elapsed time, so DST days have 23 or 25 hours).
+  - **Tips:** every tip on a `SUCCEEDED` payment (card and cash) whose order's day is `coalesce(sold_on, local date of opened_at)` (the same rule tax uses in `CheckBalance`; guest and QR orders have no `sold_on`). PENDING, FAILED, CANCELED and REFUNDED are left out.
+  - **Hours:** paid seconds (B10 break rules) of non-voided entries, clipped to that day. A 23:00–02:00 shift counts one hour to the first day and two to the next, matching where its after-midnight tips land.
+  - Orders and payments do not record a server, so tips cannot be traced to a person yet. Tip sharing by server waits until orders carry one.
+- **Policy:** `tip_policy(id, location_id, basis ('HOURS','POINTS'), created_by, created_at)`, append-only, the newest row per store is in force; `tip_policy_job(policy_id, job_id, points)` lists the jobs that receive.
+  - `PUT /admin/tip-policy?location=` needs `TIPS_MANAGE` at the store and is audited.
+  - 422 for a manager or supervisor job. At a tip-credit store, 422 for a BOH job or a job not marked `tipped` (FLSA 203(m)(2)(A): only customarily tipped staff).
+  - Points must be 1..1000; HOURS ignores them.
+- **Members and weights:** everyone with hours that day on a receiving job. Weight is seconds, times points for POINTS.
+  - Barred people are skipped and listed with the reason. The V19 rule bars a person by any open job at the store, so someone who is both server and shift lead is left out entirely; the preview says so. The 20% active owner rule stays on the person.
+  - V19 judges "works here" on jobs open now, so a person who left after the day could never be added. V23 changes it to jobs open on the pool's date (with its own trigger test).
+- **Card fee: not deducted in B11.** The only fee recorded today is our application fee, which is not the merchant's real processing cost, so deducting it could take more than the exact share CLAUDE.md 5 allows. Deduction comes after B17 records the processor fee, through `TipFeeCalculator` (charged total = `amount_cents`, which includes the tip; CA, ME, MA, DE always blocked).
+- **Split:** `TipDistributor` (largest remainder, sums to the cent, ties by id).
+- **Preview and close:**
+  - `GET /admin/tip-pools/preview?location=&date=` needs `TIPS_MANAGE` or `REPORTS_LABOR`. It returns tips, members, seconds, weights, shares, skipped people and warnings.
+  - `POST /admin/tip-pools/close {location, date, policyId}` needs `TIPS_MANAGE`, runs the same code, stores it and sets `closed_at`. Audited. A `policyId` that is no longer current is 409, so the close matches what was previewed.
+  - Close takes a lock on a `tip_pool_day(location_id, business_date)` row first and reads payments and entries in the same transaction. Two closes, or a close and a late tip or a time edit, never interleave.
+  - Close is 409 while the day has not ended, an entry touching the day is open or `needs_review`, or no member has a weight.
+  - Stored: `tip_pool` gains `merchant_id, policy_id, business_date, seq, tips_cents, currency, closed_by`, unique `(location_id, business_date, seq)`; `tip_pool_member` gains `seconds, weight, share_cents`; `tip_pool_payment(pool_id, payment_id, tip_cents)` snapshots each tip, so no tip is pooled twice.
+  - One currency per pool (the store's); a payment in another currency is 409.
+- **After close:**
+  - **Late tips** (tip adjust, a Bluetooth reader syncing late) and **refunds** go into an adjustment pool for the same day (`seq` 2, 3...) when a manager closes it. It reuses the first pool's frozen members, weights and policy, never today's. A refunded tip is a signed negative row; a negative adjustment is shown, carried as a correction, never clawed back from paid shares.
+  - **Time edits** to an entry touching a closed day (or moving a clock-in into or out of it) are 409, checked under the same day lock, in B10's person-then-entry order.
+  - **Offline punches** that land in a closed day are kept and flagged, not applied (B10's "kept, not applied" rule), so the outbox never jams.
+  - `GET /admin/tip-pools?location=&from=&to=` lists pools with shares.
+- **Not in B11:** card-fee deduction (B17), per-server tip-outs, service-period or per-shift pools, managers contributing, cash tips declared outside a payment, payroll export.
+
+**Defaults for the owner to approve:**
+1. One pool per store per calendar day, hours clipped at midnight (service periods later).
+2. Managers never contribute in v1, since tips are not tied to a person.
+3. No card-fee deduction until B17 records the real processor fee.
+4. Late tips and refunds go into a manager-closed adjustment pool that reuses the first pool's weights.
+
+**Tests (RED first), migration V23:**
+- `TipPolicyIT`: `managerOrSupervisorJobRefused`, `bohOrUntippedJobRefusedAtTipCreditStore`, `needsTipsManageAtStore`, `policyChangeIsNewRowAndAudited`.
+- `TipPoolIT`: `previewMatchesCloseToTheCent`, `hoursAndPointsWeights`, `midnightShiftSplitsAcrossDays`, `dstDayHas23Hours`, `guestOrderTipsCounted`, `refundedAndPendingTipsLeftOut`, `voidedEntryAndZeroWeightLeftOut`, `ownerSupervisorAndServerShiftLeadSkippedWithReason`, `personWhoLeftAfterTheDayIsStillPaid`, `closeRefusedWhileEntryOpenOrNeedsReview`, `stalePolicyIdRefused`, `parallelClosesGiveOne`, `closedPoolIsFrozen`, `lateTipGoesToAdjustmentPoolWithFrozenWeights`, `refundAfterCloseIsNegativeAdjustment`, `tipNeverPooledTwice`, `timeEditOnClosedDayRefused`, `offlinePunchInClosedDayKeptNotApplied`, `otherMerchantStoreIs404`.
+- `FlywayV23IT`: `poolMemberJudgedOnJobsOpenOnTheDate`.

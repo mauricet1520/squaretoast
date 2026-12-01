@@ -143,9 +143,16 @@ class CheckBalance {
         long chargeTotal = 0;
         for (Charge c : charges(h.order())) {
             long orderAmount = c.amountIsFixed() ? c.amountCents() : Math.floorDiv(Math.multiplyExact(orderNet, c.rateBps()), 10_000);
-            // A check carries the charge in proportion to its share of the discounted order subtotal.
-            long share = orderNet == 0 ? 0
-                    : SplitAllocator.allocate(orderAmount, List.of(checkNet, orderNet - checkNet)).get(0);
+            // A check carries the charge in proportion to its share of the discounted subtotal; when discounts and comps
+            // took everything, a fixed charge (a delivery fee) stays and follows the undiscounted shares instead.
+            long share;
+            if (orderNet > 0) {
+                share = SplitAllocator.allocate(orderAmount, List.of(checkNet, orderNet - checkNet)).get(0);
+            } else {
+                long orderGross = amounts.stream().mapToLong(Long::longValue).sum();
+                share = orderGross == 0 || orderAmount == 0 ? 0
+                        : SplitAllocator.allocate(orderAmount, List.of(checkSubtotal, orderGross - checkSubtotal)).get(0);
+            }
             chargeTotal += share;
             Money m = Money.ofCents(share, currency);
             charges.add(switch (c.kind()) {

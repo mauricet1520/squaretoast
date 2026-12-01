@@ -67,13 +67,16 @@ class OrderDiscountsController {
     private final Pins pins;
     private final AdminAccess access;
     private final AuditLog audit;
+    private final com.squaretoast.payment.PaymentService payments;
 
-    OrderDiscountsController(JdbcClient db, StaffSessions sessions, Pins pins, AdminAccess access, AuditLog audit) {
+    OrderDiscountsController(JdbcClient db, StaffSessions sessions, Pins pins, AdminAccess access, AuditLog audit,
+                             com.squaretoast.payment.PaymentService payments) {
         this.db = db;
         this.sessions = sessions;
         this.pins = pins;
         this.access = access;
         this.audit = audit;
+        this.payments = payments;
     }
 
     @PostMapping(path = "/device/orders/{orderId}/discounts", version = "1")
@@ -333,7 +336,7 @@ class OrderDiscountsController {
         if (wrong.size() < LOCK_AFTER) {
             return 0;
         }
-        Instant until = wrong.get(LOCK_AFTER - 1).plusSeconds(LOCK_SECONDS);
+        Instant until = wrong.get(0).plusSeconds(LOCK_SECONDS);
         return Math.max(1, until.getEpochSecond() - Instant.now().getEpochSecond());
     }
 
@@ -351,6 +354,10 @@ class OrderDiscountsController {
                 .query((rs, n) -> new Order(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), ZoneId.of(rs.getString(3)),
                         rs.getTimestamp(4).toInstant()))
                 .optional().orElseThrow(AdminDenied::notFound);
+        // the same locks, in the same order, as a payment start or an offline claim on each check: advisory, then the row
+        for (UUID check : db.sql("select id from guest_check where order_id = ? order by id").params(orderId).query(UUID.class).list()) {
+            payments.lockTarget(check);
+        }
         db.sql("select id from guest_check where order_id = ? order by id for update").params(orderId).query(UUID.class).list();
         return order;
     }

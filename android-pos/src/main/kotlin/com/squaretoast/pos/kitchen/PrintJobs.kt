@@ -8,7 +8,10 @@ package com.squaretoast.pos.kitchen
 /** Per printer: print every fire, print only when the station's screens are down, or never. */
 enum class PrintMode { ALWAYS, FALLBACK, OFF }
 
-/** A station task as the hub sees it. [version] rises on every change; a recall raises it too. */
+/**
+ * A station task as the hub sees it. [version] is the print version: 1 when first fired, and one more for each recall
+ * (the hub's recall count + 1), so ordinary moves such as starting to cook never reprint.
+ */
 data class PrintTask(
     val taskId: String,
     val version: Long,
@@ -18,12 +21,14 @@ data class PrintTask(
     val held: Boolean = false,
 )
 
-data class PrintJob(val task: PrintTask, val recall: Boolean)
+/** [previous] is what the ledger held before this job claimed the task, so a failed print can be released. */
+data class PrintJob(val task: PrintTask, val recall: Boolean, val previous: Long? = null)
 
 /** The newest version of each task already printed. */
 interface PrintLedger {
     fun lastPrinted(taskId: String): Long?
     fun record(taskId: String, version: Long)
+    fun forget(taskId: String)
 }
 
 class InMemoryPrintLedger : PrintLedger {
@@ -31,6 +36,9 @@ class InMemoryPrintLedger : PrintLedger {
     override fun lastPrinted(taskId: String): Long? = printed[taskId]
     override fun record(taskId: String, version: Long) {
         printed[taskId] = version
+    }
+    override fun forget(taskId: String) {
+        printed.remove(taskId)
     }
 }
 
@@ -64,8 +72,15 @@ object PrintJobs {
             val before = ledger.lastPrinted(t.taskId)
             if (before != null && t.version <= before) continue
             ledger.record(t.taskId, t.version)
-            jobs += PrintJob(t, recall = before != null)
+            jobs += PrintJob(t, recall = before != null, previous = before)
         }
         return jobs
+    }
+
+    /** The job's print failed (printer offline): undo its claim so the next tick tries it again. */
+    fun release(job: PrintJob, ledger: PrintLedger) {
+        if (ledger.lastPrinted(job.task.taskId) != job.task.version) return // a newer claim won meanwhile
+        val previous = job.previous
+        if (previous == null) ledger.forget(job.task.taskId) else ledger.record(job.task.taskId, previous)
     }
 }

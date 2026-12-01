@@ -48,6 +48,32 @@ final class TipApi {
         return a.call("POST", "/admin/tip-pools/close", b.toString(), s);
     }
 
+    /**
+     * A paid check at {@code location} with one payment carrying {@code tipCents}. {@code soldOn} null is a guest order,
+     * dated by when it was opened ({@code localOpened}, New York). Returns the payment id.
+     */
+    UUID tip(UUID location, String localOpened, @org.jspecify.annotations.Nullable String soldOn, long tipCents, String status) {
+        UUID order = UUID.randomUUID();
+        UUID check = UUID.randomUUID();
+        UUID payment = UUID.randomUUID();
+        a.db.sql("""
+                insert into orders(id, location_id, fulfillment_channel, status, opened_at, sold_on)
+                values (?, ?, 'DINE_IN', 'CLOSED', ?, ?::date)""")
+                .params(java.util.Arrays.asList(order, location, java.sql.Timestamp.from(TimeApi.ny(localOpened)), soldOn))
+                .update();
+        a.db.sql("insert into guest_check(id, order_id, label, status) values (?, ?, 'A', 'PAID')").params(check, order).update();
+        a.db.sql("""
+                insert into payment(id, check_id, processor, method, amount_cents, tip_cents, currency, status, idempotency_key)
+                values (?, ?, 'STRIPE', 'CARD_PRESENT', ?, ?, 'USD', ?, ?)""")
+                .params(payment, check, 5000 + tipCents, tipCents, status, UUID.randomUUID()).update();
+        return payment;
+    }
+
+    /** A succeeded POS tip sold on the day of {@code localOpened}. */
+    UUID tip(UUID location, String localOpened, long tipCents) {
+        return tip(location, localOpened, localOpened.substring(0, 10), tipCents, "SUCCEEDED");
+    }
+
     HttpResponse<String> list(AdminFixture.Session s, UUID location, String from, String to) {
         return a.call("GET", "/admin/tip-pools?location=" + location + "&from=" + from + "&to=" + to, null, s);
     }

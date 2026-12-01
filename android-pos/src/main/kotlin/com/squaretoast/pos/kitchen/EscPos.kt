@@ -33,6 +33,8 @@ data class PrintTicket(
     /** Every allergen on the course; printed as a block above the food. */
     val allergens: List<String> = emptyList(),
     val lines: List<PrintLine> = emptyList(),
+    /** K7b: a reprint after the task was recalled. */
+    val recall: Boolean = false,
 )
 
 object EscPos {
@@ -66,6 +68,12 @@ object EscPos {
         }
         cmd(GS, 0x21, 0x00)
 
+        if (t.recall) {
+            cmd(GS, 0x42, 1)
+            out.write(" RECALL ".toByteArray(Charsets.US_ASCII))
+            cmd(GS, 0x42, 0)
+            out.write(LF)
+        }
         if (t.priority != PrintPriority.NORMAL) {
             cmd(GS, 0x42, 1)      // reverse: white on black
             out.write(" ${t.priority.name} ".toByteArray(Charsets.US_ASCII))

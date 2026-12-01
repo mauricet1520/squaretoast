@@ -79,6 +79,25 @@ class AdminAccess {
         }
     }
 
+    /**
+     * The caller's permissions at a store; 404 for a store of another business, or one no grant of the caller's covers
+     * (so a manager of one store cannot learn about another).
+     */
+    Set<Permission> atVisibleStore(AdminPrincipal p, UUID store) {
+        requireOwnScope(p, ScopeKind.LOCATION, store);
+        List<Grant> grants = grants(p.userId());
+        Set<UUID> groups = groupsOf(store);
+        boolean covered = grants.stream().anyMatch(g -> switch (g.kind()) {
+            case MERCHANT -> g.scopeId().equals(p.merchantId());
+            case GROUP -> groups.contains(g.scopeId());
+            case LOCATION -> g.scopeId().equals(store);
+        });
+        if (!covered) {
+            throw AdminDenied.notFound();
+        }
+        return PermissionResolver.atScope(grants, p.merchantId(), ScopeKind.LOCATION, store, groups);
+    }
+
     Set<Permission> at(AdminPrincipal p, ScopeKind kind, UUID scopeId) {
         return at(grants(p.userId()), p, kind, scopeId);
     }

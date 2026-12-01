@@ -1,5 +1,6 @@
 package com.squaretoast.payment;
 
+import com.squaretoast.domain.discount.DiscountCalculator;
 import com.squaretoast.domain.money.CurrencyCode;
 import com.squaretoast.domain.money.Money;
 import com.squaretoast.domain.order.SplitAllocator;
@@ -14,20 +15,32 @@ import java.math.BigInteger;
 import java.sql.Date;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
 /**
  * What a guest check still owes, computed only from server data: its share of each line (split exactly with
- * {@link SplitAllocator}), its share of service charges, tax on that share, minus payments already made or
- * in flight. The tip is never part of the balance and is never taxed.
+ * {@link SplitAllocator}), less its share of the order's discounts and comps (B12: worked out on the whole order, so
+ * a check discount is shared across split checks to the cent), its share of service charges on the discounted
+ * subtotal, tax on what is left, minus payments already made or in flight. The tip is never part of the balance and is
+ * never taxed.
  */
 @Component
 class CheckBalance {
 
-    record Owed(Money subtotal, Money serviceCharges, Money tax, Money alreadyPaid, Money due, List<LineShare> lines) {}
+    record Owed(Money subtotal, Money discounts, Money comps, Money serviceCharges, Money tax, Money alreadyPaid, Money due,
+                List<LineShare> lines) {
+
+        /** What the check costs before any payment: subtotal less discounts and comps, plus charges and tax. */
+        Money total() {
+            return subtotal.minus(discounts).minus(comps).plus(serviceCharges).plus(tax);
+        }
+    }
 
     /** This check's exact cents of one order line. */
     record LineShare(UUID lineId, long cents) {}
@@ -38,6 +51,9 @@ class CheckBalance {
     private record LineRow(UUID id, long amount, String taxCategory, String temp) {}
 
     private record Allocation(UUID check, int numerator, int denominator) {}
+
+    /** A discount applied to the order, frozen when applied (B12b). */
+    private record OrderDiscount(@Nullable UUID line, boolean percent, long value, boolean comp) {}
 
     private record Charge(String kind, long amountCents, int rateBps, boolean amountIsFixed, boolean taxable) {}
 
@@ -76,27 +92,60 @@ class CheckBalance {
                         rs.getString("tax_category"), rs.getString("temp")))
                 .list();
 
-        long orderSubtotal = 0;
+        // B12: discounts are worked out on the whole order first, then each check takes its share of what is left.
+        Map<UUID, Integer> index = new HashMap<>();
+        List<Long> amounts = new ArrayList<>();
+        for (LineRow line : lines) {
+            index.put(line.id(), amounts.size());
+            amounts.add(line.amount());
+        }
+        List<OrderDiscount> discounts = discounts(h.order());
+        List<DiscountCalculator.Applied> applied = new ArrayList<>();
+        for (OrderDiscount d : discounts) {
+            UUID on = d.line();
+            applied.add(new DiscountCalculator.Applied(on == null ? null : index.get(on), d.percent(), d.value()));
+        }
+        DiscountCalculator.Result off = DiscountCalculator.apply(amounts, applied);
+        long[] compOnLine = new long[lines.size()];
+        for (int k = 0; k < discounts.size(); k++) {
+            Integer at = applied.get(k).lineIndex();
+            if (discounts.get(k).comp() && at != null) {
+                compOnLine[at] += off.perDiscount().get(k);
+            }
+        }
+
+        long orderNet = 0;
         long checkSubtotal = 0;
+        long checkNet = 0;
+        long checkDiscounts = 0;
+        long checkComps = 0;
         List<TaxableLine> taxable = new ArrayList<>();
         List<LineShare> shares = new ArrayList<>();
-        for (LineRow line : lines) {
-            orderSubtotal += line.amount();
-            long share = shareOf(checkId, line);
+        for (int i = 0; i < lines.size(); i++) {
+            LineRow line = lines.get(i);
+            long net = line.amount() - off.perLine().get(i);
+            orderNet += net;
+            long share = shareOf(checkId, line.id(), line.amount());
             if (share > 0) {
+                long netShare = shareOf(checkId, line.id(), net);
+                long offShare = share - netShare;
+                long compShare = Math.min(offShare, shareOf(checkId, line.id(), compOnLine[i]));
                 checkSubtotal += share;
+                checkNet += netShare;
+                checkComps += compShare;
+                checkDiscounts += offShare - compShare;
                 shares.add(new LineShare(line.id(), share));
-                taxable.add(new TaxableLine(line.taxCategory(), FoodTemp.valueOf(line.temp()), Money.ofCents(share, currency)));
+                taxable.add(new TaxableLine(line.taxCategory(), FoodTemp.valueOf(line.temp()), Money.ofCents(netShare, currency)));
             }
         }
 
         List<ServiceCharge> charges = new ArrayList<>();
         long chargeTotal = 0;
         for (Charge c : charges(h.order())) {
-            long orderAmount = c.amountIsFixed() ? c.amountCents() : Math.floorDiv(Math.multiplyExact(orderSubtotal, c.rateBps()), 10_000);
-            // A check carries the charge in proportion to its share of the order subtotal.
-            long share = orderSubtotal == 0 ? 0
-                    : SplitAllocator.allocate(orderAmount, List.of(checkSubtotal, orderSubtotal - checkSubtotal)).get(0);
+            long orderAmount = c.amountIsFixed() ? c.amountCents() : Math.floorDiv(Math.multiplyExact(orderNet, c.rateBps()), 10_000);
+            // A check carries the charge in proportion to its share of the discounted order subtotal.
+            long share = orderNet == 0 ? 0
+                    : SplitAllocator.allocate(orderAmount, List.of(checkNet, orderNet - checkNet)).get(0);
             chargeTotal += share;
             Money m = Money.ofCents(share, currency);
             charges.add(switch (c.kind()) {
@@ -117,18 +166,20 @@ class CheckBalance {
                    or (status in ('PENDING', 'REQUIRES_ACTION') and idempotency_key <> ?))""")
                 .params(checkId, checkId, excludingIdempotencyKey).query(Long.class).single();
 
-        Money subtotal = Money.ofCents(checkSubtotal, currency);
-        Money chargeMoney = Money.ofCents(chargeTotal, currency);
         Money alreadyPaid = Money.ofCents(paid, currency);
-        Money due = subtotal.plus(chargeMoney).plus(tax).minus(alreadyPaid);
-        return new Owed(subtotal, chargeMoney, tax, alreadyPaid, due, List.copyOf(shares));
+        Money subtotal = Money.ofCents(checkSubtotal, currency);
+        Money discountMoney = Money.ofCents(checkDiscounts, currency);
+        Money compMoney = Money.ofCents(checkComps, currency);
+        Money chargeMoney = Money.ofCents(chargeTotal, currency);
+        Money due = subtotal.minus(discountMoney).minus(compMoney).plus(chargeMoney).plus(tax).minus(alreadyPaid);
+        return new Owed(subtotal, discountMoney, compMoney, chargeMoney, tax, alreadyPaid, due, List.copyOf(shares));
     }
 
     /** This check's exact cents of a line, splitting the line across every check (and any unallocated part). */
-    private long shareOf(UUID checkId, LineRow line) {
+    private long shareOf(UUID checkId, UUID lineId, long amount) {
         List<Allocation> allocations = db.sql("""
                 select check_id, numerator, denominator from check_allocation where order_line_id = ? order by check_id""")
-                .params(line.id())
+                .params(lineId)
                 .query((rs, n) -> new Allocation(rs.getObject("check_id", UUID.class), rs.getInt("numerator"), rs.getInt("denominator")))
                 .list();
         int mine = -1;
@@ -153,7 +204,21 @@ class CheckBalance {
         if (allocated.compareTo(lcm) < 0) {
             weights.add(lcm.subtract(allocated).longValueExact()); // the part no check has claimed yet
         }
-        return SplitAllocator.allocate(line.amount(), weights).get(mine);
+        return SplitAllocator.allocate(amount, weights).get(mine);
+    }
+
+    /** The order's live discounts, oldest first: the order they were applied in. */
+    private List<OrderDiscount> discounts(UUID order) {
+        return db.sql("""
+                select line_id, kind, pct_ppm, amount_cents, comp from order_discount
+                where order_id = ? and removed_at is null order by applied_at, id""")
+                .params(order)
+                .query((rs, n) -> {
+                    boolean percent = rs.getString("kind").equals("PCT");
+                    return new OrderDiscount(rs.getObject("line_id", UUID.class), percent,
+                            rs.getLong(percent ? "pct_ppm" : "amount_cents"), rs.getBoolean("comp"));
+                })
+                .list();
     }
 
     private List<Charge> charges(UUID order) {

@@ -13,7 +13,8 @@ public class CheckBills {
     public record BillLine(String name, int qty, List<String> modifiers, long amountCents) {}
 
     /** {@code paidCents} includes payments in flight, so {@code dueCents} is what a new payment would charge. */
-    public record Bill(UUID checkId, String status, String currency, long subtotalCents, long serviceChargeCents,
+    public record Bill(UUID checkId, String status, String currency, long subtotalCents, long discountCents, long compCents,
+                       long serviceChargeCents,
                        long taxCents, long paidCents, long dueCents, List<BillLine> lines) {}
 
     private record LineInfo(String name, int qty) {}
@@ -40,7 +41,8 @@ public class CheckBills {
                     .params(share.lineId()).query(String.class).list();
             lines.add(new BillLine(info.name(), info.qty(), modifiers, share.cents()));
         }
-        return new Bill(checkId, status, owed.due().currency().code(), owed.subtotal().cents(),
+        return new Bill(checkId, status, owed.due().currency().code(), owed.subtotal().cents(), owed.discounts().cents(),
+                owed.comps().cents(),
                 owed.serviceCharges().cents(), owed.tax().cents(), owed.alreadyPaid().cents(),
                 Math.max(0, owed.due().cents()), List.copyOf(lines));
     }

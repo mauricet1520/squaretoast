@@ -116,6 +116,20 @@ class AdminAccess {
         }
     }
 
+    /**
+     * What a POS user may do at a store, now: their linked back-office user's rights there, capped to
+     * {@link StaffSessionController#POS_SAFE}. No link, or a disabled user, gives none.
+     */
+    Set<Permission> posPermissions(@Nullable UUID user, UUID merchant, UUID store) {
+        if (user == null || db.sql("select count(*) from app_user where id = ? and merchant_id = ? and disabled_at is null")
+                .params(user, merchant).query(Long.class).single() == 0) {
+            return EnumSet.noneOf(Permission.class);
+        }
+        Set<Permission> held = PermissionResolver.atScope(grants(user), merchant, ScopeKind.LOCATION, store, groupsOf(store));
+        held.retainAll(StaffSessionController.POS_SAFE);
+        return held;
+    }
+
     /** Holds OWNER over the whole business (not just the same permissions, as a group admin does). */
     boolean isOwner(AdminPrincipal p) {
         return exists("""

@@ -193,14 +193,7 @@ class StaffSessionController {
 
     /** The linked user's rights at this store, now, capped to {@link #POS_SAFE}. A disabled user gives none. */
     private List<Permission> permissions(@Nullable UUID user, UUID merchant, UUID store) {
-        if (user == null || db.sql("select count(*) from app_user where id = ? and merchant_id = ? and disabled_at is null")
-                .params(user, merchant).query(Long.class).single() == 0) {
-            return List.of();
-        }
-        Set<Permission> held = PermissionResolver.atScope(access.grants(user), merchant, ScopeKind.LOCATION, store,
-                access.groupsOf(store));
-        held.retainAll(POS_SAFE);
-        return List.copyOf(held);
+        return List.copyOf(access.posPermissions(user, merchant, store));
     }
 
     private UUID merchantOf(UUID location) {

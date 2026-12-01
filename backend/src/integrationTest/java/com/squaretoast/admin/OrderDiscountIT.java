@@ -93,7 +93,8 @@ class OrderDiscountIT {
         m.exec("delete from tax_rule where state_code = 'US'");
         m.exec("""
                 insert into tax_rule(id, state_code, jurisdiction_code, tax_category, rate_ppm, effective_from)
-                values (?, 'US', 'US-STATE', 'FOOD', 100000, date '2020-01-01')""", UUID.randomUUID());
+                values (?, 'US', 'US-STATE', 'FOOD', 100000, date '2020-01-01'),
+                       (?, 'US', 'US-STATE', 'SERVICE_CHARGE', 100000, date '2020-01-01')""", UUID.randomUUID(), UUID.randomUUID());
     }
 
     // ------------------------------------------------------------------ helpers
@@ -205,7 +206,7 @@ class OrderDiscountIT {
         assertThat(locked.statusCode()).isEqualTo(429);
         assertThat(locked.headers().firstValue("Retry-After")).isPresent();
         assertThat(events("STAFF_APPROVAL_LOCKED")).isEqualTo(1);
-        assertThat(a.count("select count(*) from order_discount")).isZero();
+        assertThat(a.count("select count(*) from order_discount where order_id = ?", o[0])).isZero();
     }
 
     @Test

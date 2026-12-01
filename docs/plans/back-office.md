@@ -807,3 +807,23 @@ Why: B10 gives real hours, and the FLSA pool rules already live in the database 
 - `TipPolicyIT`: `managerOrSupervisorJobRefused`, `bohOrUntippedJobRefusedAtTipCreditStore`, `needsTipsManageAtStore`, `policyChangeIsNewRowAndAudited`.
 - `TipPoolIT`: `previewMatchesCloseToTheCent`, `hoursAndPointsWeights`, `midnightShiftSplitsAcrossDays`, `dstDayHas23Hours`, `guestOrderTipsCounted`, `refundedAndPendingTipsLeftOut`, `voidedEntryAndZeroWeightLeftOut`, `ownerSupervisorAndServerShiftLeadSkippedWithReason`, `personWhoLeftAfterTheDayIsStillPaid`, `closeRefusedWhileEntryOpenOrNeedsReview`, `stalePolicyIdRefused`, `parallelClosesGiveOne`, `closedPoolIsFrozen`, `lateTipGoesToAdjustmentPoolWithFrozenWeights`, `refundAfterCloseIsNegativeAdjustment`, `tipNeverPooledTwice`, `timeEditOnClosedDayRefused`, `offlinePunchInClosedDayKeptNotApplied`, `otherMerchantStoreIs404`.
 - `FlywayV23IT`: `poolMemberJudgedOnJobsOpenOnTheDate`.
+
+### B11 as built (audit and security review 2026-12-01)
+- Built in three steps, each with its tests committed first: B11a (V23, the tip policy API, pool eligibility judged on the jobs held during the pool's period), B11b (V24, preview, close and list), B11c (V25, adjustment pools, refunds, closed days locked). Audit fixes followed.
+- Audit fixes:
+  - close locks the would-be members' person rows before the store's day, the same order time edits and punches take, so the two never deadlock (a race test gave 500s before);
+  - a tip raised or cut after close goes into the adjustment pool as the difference; a payment's pooled amount is its pooled rows less its refund rows;
+  - a member barred by FLSA since the close is skipped in the adjustment and the rest share their part;
+  - a shift ending exactly at midnight does not touch the next day;
+  - the newest policy is the last committed (`clock_timestamp()` after the store lock).
+- Security review: no findings at 8 or above.
+- Differences from the plan:
+  - The pool day uses the store's time zone, not the business's.
+  - V24 also counts a job as held during a period when it has worked time then, so a new hire's missed first shift added before the job's start is still paid.
+  - Tip-pool tests live in `TipPolicyIT`, `TipPoolIT`, `TipAfterCloseIT` and `TipEligibilityIT` (the planned `FlywayV23IT` checks are in `TipEligibilityIT`).
+  - `PaidTime` now holds B10's break rules for both the time list and tip pools.
+- Still open:
+  - an offline claim payment counts only once its order has synced (it then arrives as a late tip);
+  - a policy that names a job a later store change makes invalid (for example, the store starts taking a tip credit) makes preview and close 409 until the rule is set again;
+  - `GET /admin/tip-pools` takes any date range;
+  - the database does not refuse an untipped job in a pool at a tip-credit store; the API does.

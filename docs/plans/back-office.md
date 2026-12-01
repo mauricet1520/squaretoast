@@ -889,3 +889,52 @@ Why: no discount table exists, so a server cannot take 20% off for a regular or 
   - per-check service-charge shares are each rounded on their own, so across split checks they may differ from the order's charge by a cent (as before B12);
   - tip suggestions on the POS should stay on the pre-discount subtotal (Android follow-up);
   - the Android screens for discounts and comps, and the reports (B14, B15).
+
+## 19. B13 voids with reason and approver (DRAFT, waiting for the owner's approval)
+
+Why: today an order is placed and committed whole, and nothing can take a line back off it. A server who rings the wrong steak, or a guest who leaves before the food comes, leaves a bill that is wrong and stock that is short. B14 also needs voids to report net sales (gross − discounts − comps − voids [S4]). Toast and Square both void lines with a reason and gate it by permission [T8]; Toast cannot show who approved [T14]. B13 records the person, the approver, the reason and whether the food was made.
+
+- **What a void is:** taking some or all of a line's quantity off an order **before any payment**. After a payment it is a refund: a separate slice (B13r, see "Not in B13"), because it moves money through Stripe.
+- **Stored:** `order_line_void(id, order_id, line_id, qty, reason, was_made, voided_by, approved_by, voided_at)`, V29.
+  - `qty` ≥ 1, and the line's voided total never exceeds its `qty` (checked under the order row lock, and by a trigger).
+  - Rows are never changed or deleted (trigger, like `order_discount`). An un-void is not offered in v1: ring the item on a new order.
+  - A line's live quantity = `qty` − its voids. `order_line` itself never changes, so the kitchen and audit history stay true.
+  - `orders.status = 'VOID'` when every line is fully voided; its guest checks become `VOID` too. B13 is the first code to write these values, so `PaymentService` must also refuse to start a payment on a `VOID` check.
+  - **Stock snapshot (new):** commit stores no per-line record today; it works stock out from the current recipe (`inventory_consumption`), which may change later. V29 adds `order_line_consumption(line_id, inventory_item_id, qty_per_unit)`, written at commit for the item and its modifiers. A restock uses this snapshot, never the live recipe.
+- **Endpoints (POS, staff session required):**
+  - `POST /api/v1/device/orders/{orderId}/lines/{lineId}/void {qty, reason, wasMade?, approverId?, approverPin?}`.
+  - `POST /api/v1/device/orders/{orderId}/void {reason, made: [lineId...], approverId?, approverPin?}` voids every live line in one step; `made` lists the sent lines that were cooked (courses can differ).
+  - `reason` is 1 to 200 characters, always required.
+- **"Sent" means the course has ever fired:** a course can be fired and then unfired back to `HOLD`, so the test is any `FIRE` row in `course_transition`, not the course's current state. The void locks the course rows `for update`, so a fire cannot race it.
+- **When approval is needed:**
+  - A line whose course was never sent: no approval, no `wasMade`; any signed-in person may void.
+  - A sent line: the person needs `VOID` at the store, or names an approver who has it now and types their PIN. Same PIN check, lock and `staff_approval_attempt` rows as B12 (5 wrong in 15 minutes locks that approver's approvals for 15 minutes, shared with discount approvals). `wasMade` is required.
+  - A person with `VOID` is recorded as their own approver, as in B12.
+  - The B12 approval, order lock and payment check move out of `OrderDiscountsController` into a shared component that takes the needed permission, used by discounts and voids.
+- **Stock (atomic, in the same transaction, only for `COMMITTED` orders):**
+  - A guest QR order still waiting for staff (`OPEN`) has taken no stock, so voiding it restocks nothing.
+  - Not made (never sent, or `wasMade = false`): the voided quantity × `order_line_consumption` goes back to `on_hand` for tracked items, in inventory-id order (the commit's lock order). If that lifts an item off 86, the same availability SSE event as commit goes out after the transaction.
+  - Made (`wasMade = true`): stock stays taken; the row is the waste record for reports.
+  - Manually 86ed items stay 86ed.
+- **Bill math:** `CheckBalance` uses the live quantity (a void-sum subquery, so the modifier join is not multiplied). Discounts are worked out again on what is left (an item discount on a fully voided line becomes 0; a comp on it goes with it). Tax and percentage service charges follow. Split checks take their share of the live amount, as in B12. The bill (`CheckBills`) and the guest page show live quantities too.
+- **Kitchen:** `KdsTickets` uses live quantities and drops lines at 0; a course with no live lines leaves the board. The same course SSE event goes out within the 100 ms target; an empty ticket tells the KDS to remove it (web KDS change, kds-ops branch).
+- **Refused:**
+  - 409 once the order has any payment that is not FAILED or CANCELED, or an offline claim (same check and lock order as B12: order row, payment advisory lock per check, check rows).
+  - 409 for more than the live quantity, or a closed or voided order.
+  - 404 for a line not on the order, or another store's order.
+- **Audit:** `LINE_VOIDED` and `ORDER_VOIDED` with person, approver, reason, quantity, cents taken off, and `wasMade`.
+- **Offline (B13c):** voids before the kitchen send also go through an offline endpoint with a POS `clientId` (like B12c), idempotent by (device, client id, body hash), V30. The person is proven by a staff session on that POS around the void's time. If the server shows the course has fired (it may have synced first), the offline void is refused with 409 and the POS asks for a manager. Voids after the send need a connection (a PIN cannot be checked offline); the POS falls back to "ask a manager when back online".
+- **Not in B13:** refunds after payment (B13r: Stripe refund of a whole or part payment, tip refund rules, tip pool adjustment already handled by B11c), un-void, void reason lists set by the owner, reports (B14/B15), the Android screens (POS UI slice).
+
+**Defaults for the owner to approve:**
+1. A void is only before payment; refunds are their own slice after B13.
+2. Before the kitchen send anyone signed in may void; after it, a person with `VOID` or their PIN approval.
+3. After the send the POS asks "was it made?": made keeps stock taken (waste), not made puts it back.
+4. A free-text reason (1 to 200 characters) for every void; no owner-set reason list in v1.
+5. No un-void in v1.
+6. Voids before the send work offline; voids after it need a connection.
+
+**Tests (RED first), migrations V29 (B13a/b) and V30 (B13c):**
+- B13a line void: `VoidIT`: `needsStaffSession`, `voidBeforeSendNeedsNoApprover`, `voidAfterKitchenSendNeedsApprover`, `wrongApproverPinSharesTheB12Lock`, `cannotVoidMoreThanLiveQty`, `unfiredCourseStillCountsAsSent`, `voidRestoresInventoryAtomically`, `restockUsesCommitSnapshotNotEditedRecipe`, `guestOrderNotYetAcceptedRestocksNothing`, `madeVoidKeepsStockTaken`, `refusedOnceOrderHasPaymentOrClaim`, `voidWritesAuditWithReason`, `rowsAreNeverChangedOrDeleted`, `otherStoreOrderIs404`.
+- B13b order void and bill: `VoidIT` (same container): `orderVoidVoidsEveryLineAndChecks`, `orderVoidTakesMadePerLine`, `paymentOnVoidCheckRefused`, `billUsesLiveQtyAndRecomputesDiscounts`, `splitChecksShareVoidToTheCent`, `kdsTicketDropsVoidedLine`, `restockLifts86AndBroadcasts`.
+- B13c offline: `VoidIT`: `voidBeforeSendAppliesOffline`, `voidAfterSendRefusedOffline`, `offlineVoidRefusedOnceServerSeesFire`, `replayIsIdempotent`.

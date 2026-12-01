@@ -200,4 +200,18 @@ class EscPosTest {
         val t = PrintTicket(table = "T2", lines = listOf(PrintLine(1, "Soup")))
         assertTrue(text(EscPos.render(t, width = 48)).contains(sep(48)))
     }
+
+    /** K7b: a recalled task's reprint says so, reversed, right under the table and before the priority. */
+    @Test
+    fun aRecallReprintSaysRecallFirst() {
+        val t = PrintTicket(table = "T2", priority = PrintPriority.RUSH, recall = true, lines = listOf(PrintLine(1, "Soup")))
+        val b = EscPos.render(t).toList()
+        val recall = bytes(0x1D, 0x42, 0x01, " RECALL ", 0x1D, 0x42, 0x00, lf).toList()
+        val rush = bytes(0x1D, 0x42, 0x01, " RUSH ").toList()
+        val at = b.windowed(recall.size).indexOf(recall)
+        assertTrue(at > 0)
+        assertTrue(at < b.windowed(rush.size).indexOf(rush))
+        val plain = EscPos.render(PrintTicket(table = "T2", lines = listOf(PrintLine(1, "Soup")))).toList()
+        assertEquals(-1, plain.windowed(recall.size).indexOf(recall))
+    }
 }

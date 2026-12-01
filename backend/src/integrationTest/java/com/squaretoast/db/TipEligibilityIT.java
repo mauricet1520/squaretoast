@@ -152,4 +152,47 @@ class TipEligibilityIT {
                 join job j on j.id = a.job_id
                 where m.pool_id = '%s' and j.is_manager""".formatted(loc, pool2))).isEmpty();
     }
+
+    // --- B11: a pool for a past day is judged on the jobs held that day, not today ---
+
+    private static UUID pastPool(UUID loc) {
+        UUID id = UUID.randomUUID();
+        q.execUnchecked("""
+                insert into tip_pool(id, location_id, period_start, period_end, distribution_basis)
+                values ('%s','%s', now() - interval '3 days', now() - interval '2 days', 'HOURS')""".formatted(id, loc));
+        return id;
+    }
+
+    private static void held(UUID assignment, String startedAgo, @org.jspecify.annotations.Nullable String endedAgo) {
+        q.execUnchecked("update employee_job set started_at = now() - interval '%s', ended_at = %s where id = '%s'"
+                .formatted(startedAgo, endedAgo == null ? "null" : "now() - interval '" + endedAgo + "'", assignment));
+    }
+
+    @Test
+    void personWhoLeftAfterTheDayIsStillEligible() {
+        UUID m = q.merchant();
+        UUID loc = q.location(m, "MA", false);
+        UUID pat = q.person(m, 0, false);
+        held(q.assign(pat, q.job(m, true, false, false, false), loc), "10 days", "1 day");
+        q.execUnchecked(member(pastPool(loc), pat));
+    }
+
+    @Test
+    void jobStartedAfterTheDayDoesNotCount() {
+        UUID m = q.merchant();
+        UUID loc = q.location(m, "MA", false);
+        UUID pat = q.person(m, 0, false);
+        held(q.assign(pat, q.job(m, true, false, false, false), loc), "1 day", null);
+        q.assertRejected(CHECK_VIOLATION, member(pastPool(loc), pat));
+    }
+
+    @Test
+    void managerJobHeldThatDayBarsEvenIfEndedSince() {
+        UUID m = q.merchant();
+        UUID loc = q.location(m, "MA", false);
+        UUID pat = q.person(m, 0, false);
+        held(q.assign(pat, q.job(m, true, false, false, false), loc), "10 days", null);
+        held(q.assign(pat, q.job(m, false, true, false, false), loc), "10 days", "1 day");
+        q.assertRejected(CHECK_VIOLATION, member(pastPool(loc), pat));
+    }
 }

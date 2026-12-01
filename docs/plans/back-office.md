@@ -766,7 +766,7 @@ Why: B9 gave us real people with jobs and wages, but nobody can clock in yet. To
   - a partly exempt week reports `exempt` as true, and its overtime covers only non-exempt time;
   - the week shows total hours across all of a person's stores, including stores the caller cannot see (pay is hidden unless the caller has WAGE_EDIT at each).
 
-## 17. B11 tip pools: policy, preview and close (draft, pending approval)
+## 17. B11 tip pools: policy, preview and close (approved 2026-12-01 with the drafted defaults: daily pool with hours split at midnight, managers never contribute, no card-fee deduction until B17, adjustment pools reuse frozen weights)
 
 Why: B10 gives real hours, and the FLSA pool rules already live in the database (V1–V3, V19), but nothing builds a pool. Toast Tips Manager pools tips by hours or job points and shows a preview before payout [T9][T10]. B11 lets a manager set a store's pool rule, preview the split, and close a day so the shares become frozen payroll history.
 

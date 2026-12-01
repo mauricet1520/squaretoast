@@ -347,7 +347,10 @@ class FlywayV1IT {
         exec("""
                 insert into tip_pool(id, location_id, period_start, period_end, distribution_basis)
                 values ('%s','%s', now() - interval '8 days', now() - interval '1 day', 'HOURS')""".formatted(pool, loc));
-        exec(member(pool, employee(loc, false, false, 0, false, true), false, false, 0, false, true));
+        UUID cook = employee(loc, false, false, 0, false, true);
+        // hired before the pool's period (B11 judges membership on the jobs held then)
+        exec("update employee_job set started_at = now() - interval '30 days' where employee_id = '" + cook + "'");
+        exec(member(pool, cook, false, false, 0, false, true));
         String flip = "update location set uses_tip_credit = true where id = '" + loc + "'";
 
         assertRejected(CHECK_VIOLATION, flip); // period over, but payroll not closed: still open

@@ -58,10 +58,12 @@ class TimeClockController {
 
     private final JdbcClient db;
     private final StaffSessions sessions;
+    private final TipPoolDays tipDays;
 
-    TimeClockController(JdbcClient db, StaffSessions sessions) {
+    TimeClockController(JdbcClient db, StaffSessions sessions, TipPoolDays tipDays) {
         this.db = db;
         this.sessions = sessions;
+        this.tipDays = tipDays;
     }
 
     // ------------------------------------------------------------------------------------------------ live punches
@@ -158,6 +160,9 @@ class TimeClockController {
                     // the worker may still leave; a manager must look, since the period is closed
                     db.sql("update time_entry set needs_review = true, review_reason = 'pay period locked' where id = ?")
                             .params(open.id()).update();
+                } else if (tipDays.closed(device.locationId(), open.clockIn(), now)) {
+                    db.sql("update time_entry set needs_review = true, review_reason = 'tips closed for the day' where id = ?")
+                            .params(open.id()).update();
                 }
                 entry = open.id();
             }
@@ -224,6 +229,8 @@ class TimeClockController {
             reason = "in the future";
         } else if (locked(device.locationId(), at) || (open != null && locked(device.locationId(), open.clockIn()))) {
             reason = "pay period locked"; // the same wall the manager edits hit
+        } else if (tipDays.closed(device.locationId(), open == null ? at : open.clockIn(), at)) {
+            reason = "tips closed for the day"; // its hours are frozen in a closed tip pool
         } else {
             switch (kind) {
                 case IN -> {

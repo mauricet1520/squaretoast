@@ -94,11 +94,13 @@ class TimeEntriesController {
     private final JdbcClient db;
     private final AdminAccess access;
     private final AuditLog audit;
+    private final TipPoolDays tipDays;
 
-    TimeEntriesController(JdbcClient db, AdminAccess access, AuditLog audit) {
+    TimeEntriesController(JdbcClient db, AdminAccess access, AuditLog audit, TipPoolDays tipDays) {
         this.db = db;
         this.access = access;
         this.audit = audit;
+        this.tipDays = tipDays;
     }
 
     /** One request's view of the caller's grants. */
@@ -211,6 +213,7 @@ class TimeEntriesController {
         UUID assignment = assignment(person, store, job, out);
         lockPerson(person);
         requireUnlocked(admin.merchantId(), in);
+        requireTipsOpen(store, in, out);
         requireNoOverlap(person, null, in, out);
         UUID id = UUID.randomUUID();
         try {
@@ -265,6 +268,8 @@ class TimeEntriesController {
                 : assignment(before.employeeId(), before.locationId(), body.jobId(), out);
         lockPerson(before.employeeId());
         requireUnlocked(admin.merchantId(), in);
+        requireTipsOpen(before.locationId(), before.clockIn(), before.clockOut());
+        requireTipsOpen(before.locationId(), in, out);
         requireNoOverlap(before.employeeId(), id, in, out);
         if (db.sql("""
                 select count(*) from time_break where time_entry_id = ?
@@ -308,6 +313,7 @@ class TimeEntriesController {
             throw AdminDenied.conflict();
         }
         requireUnlocked(admin.merchantId(), before.clockIn());
+        requireTipsOpen(before.locationId(), before.clockIn(), before.clockOut());
         db.sql("update time_entry set voided_at = now(), void_reason = ?, version = version + 1 where id = ?")
                 .params(reason, id).update();
         audit.record(new AuditLog.Entry(admin.merchantId(), before.locationId(), AuditLog.Actor.user(admin.userId()), null,
@@ -501,6 +507,13 @@ class TimeEntriesController {
                 select count(*) from merchant where id = ? and time_locked_through is not null
                 and (?::timestamptz at time zone timezone)::date <= time_locked_through""")
                 .params(merchant, Timestamp.from(at)).query(Long.class).single() > 0) {
+            throw AdminDenied.conflict();
+        }
+    }
+
+    /** 409 when the time touches a day whose tips are closed at the store (B11): those hours are payroll history. */
+    private void requireTipsOpen(UUID store, Instant in, @Nullable Instant out) {
+        if (tipDays.closed(store, in, out == null ? now() : out)) {
             throw AdminDenied.conflict();
         }
     }

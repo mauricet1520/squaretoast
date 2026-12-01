@@ -14,7 +14,7 @@ alter table tip_pool
     add column business_date  date,
     add column seq            int check (seq >= 1),
     add column tips_cents     bigint check (tips_cents >= 0),
-    add column currency       char(3) check (currency ~ '^[A-Z]{3}$'),
+    add column currency       char(3) references currency (code),
     add column closed_by      uuid references app_user (id);
 create unique index tip_pool_day_seq on tip_pool (location_id, business_date, seq);
 

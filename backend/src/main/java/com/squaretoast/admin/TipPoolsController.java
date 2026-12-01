@@ -69,7 +69,8 @@ class TipPoolsController {
     record SkipView(UUID employeeId, String displayName, String reason) {}
 
     record PoolView(@Nullable UUID poolId, @Nullable Integer seq, UUID locationId, LocalDate date, UUID policyId, String basis,
-                    String currency, long tipsCents, List<MemberView> members, List<SkipView> skipped, List<String> warnings) {}
+                    String currency, long tipsCents, long refundedCents, List<MemberView> members, List<SkipView> skipped,
+                    List<String> warnings) {}
 
     private record JobFacts(UUID merchantId, boolean tipped, boolean manager, boolean supervisor, boolean boh) {}
 
@@ -82,9 +83,14 @@ class TipPoolsController {
 
     private record Person(boolean owner, boolean boss, boolean boh, String jobs) {}
 
-    /** One day's pool as it would close now, and what blocks closing it. */
-    private record Computed(PoolView view, List<Tip> tips, Map<UUID, Person> people, Instant start, Instant end,
-                            List<String> blockers) {}
+    /**
+     * One day's pool as it would close now, and what blocks closing it. For an adjustment pool, {@code first} is the day's
+     * first pool, whose members and weights it reuses, and {@code refunds} are pooled tips refunded since.
+     */
+    private record Computed(PoolView view, List<Tip> tips, List<Tip> refunds, Map<UUID, Person> people, Instant start,
+                            Instant end, List<String> blockers, @Nullable UUID first) {}
+
+    private record First(UUID id, UUID policy, String basis, String currency, Instant start, Instant end, int lastSeq) {}
 
     private final JdbcClient db;
     private final AdminAccess access;
@@ -161,6 +167,10 @@ class TipPoolsController {
                      @RequestParam String date) {
         requireReader(admin, location);
         LocalDate day = date(date);
+        First first = first(location, day);
+        if (first != null) {
+            return adjustment(location, day, first).view();
+        }
         UUID policy = currentPolicy(location);
         if (policy == null) {
             throw AdminDenied.conflict();
@@ -185,26 +195,46 @@ class TipPoolsController {
                 .update();
         db.sql("select location_id from tip_pool_day where location_id = ? and business_date = ? for update").params(location, day)
                 .query(UUID.class).single();
-        if (!policy.equals(currentPolicy(location))
-                || db.sql("select count(*) from tip_pool where location_id = ? and business_date = ?").params(location, day)
-                        .query(Long.class).single() > 0) {
-            throw AdminDenied.conflict();
+        First first = first(location, day);
+        Computed c;
+        if (first == null) {
+            if (!policy.equals(currentPolicy(location))) {
+                throw AdminDenied.conflict();
+            }
+            c = compute(location, day, policy);
+            if (!c.blockers().isEmpty() || c.view().members().isEmpty() || c.view().tipsCents() == 0) {
+                throw AdminDenied.conflict();
+            }
+        } else {
+            // an adjustment: the same rule and weights as the day's first pool; only new tips or refunds to record
+            c = adjustment(location, day, first);
+            if (!policy.equals(first.policy()) || (c.view().tipsCents() == 0 && c.refunds().isEmpty())) {
+                throw AdminDenied.conflict();
+            }
         }
-        Computed c = compute(location, day, policy);
         PoolView v = c.view();
-        if (!c.blockers().isEmpty() || v.members().isEmpty() || v.tipsCents() == 0) {
-            throw AdminDenied.conflict();
-        }
         UUID poolId = UUID.randomUUID();
-        int seq = 1;
+        int seq = first == null ? 1 : first.lastSeq() + 1;
         db.sql("""
                 insert into tip_pool(id, location_id, period_start, period_end, distribution_basis, merchant_id, policy_id,
-                                     business_date, seq, tips_cents, currency)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+                                     business_date, seq, tips_cents, refunded_cents, currency)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
                 .params(poolId, location, Timestamp.from(c.start()), Timestamp.from(c.end()), v.basis(), admin.merchantId(), policy,
-                        day, seq, v.tipsCents(), v.currency())
+                        day, seq, v.tipsCents(), v.refundedCents(), v.currency())
                 .update();
+        UUID firstId = c.first();
         for (MemberView m : v.members()) {
+            if (firstId != null) {
+                db.sql("""
+                        insert into tip_pool_member(pool_id, employee_id, role_snapshot, is_manager_snapshot, is_supervisor_snapshot,
+                          owner_equity_bps_snapshot, owner_active_mgmt_snapshot, boh_snapshot, hours_x100, seconds, weight,
+                          share_cents)
+                        select ?, employee_id, role_snapshot, false, false, owner_equity_bps_snapshot, owner_active_mgmt_snapshot,
+                               boh_snapshot, hours_x100, seconds, weight, ?
+                        from tip_pool_member where pool_id = ? and employee_id = ?""")
+                        .params(poolId, m.shareCents(), firstId, m.employeeId()).update();
+                continue;
+            }
             Person p = c.people().get(m.employeeId());
             db.sql("""
                     insert into tip_pool_member(pool_id, employee_id, role_snapshot, is_manager_snapshot, is_supervisor_snapshot,
@@ -219,18 +249,23 @@ class TipPoolsController {
             db.sql("insert into tip_pool_payment(pool_id, payment_id, tip_cents) values (?, ?, ?)")
                     .params(poolId, t.paymentId(), t.cents()).update();
         }
+        for (Tip t : c.refunds()) {
+            db.sql("insert into tip_pool_refund(pool_id, payment_id, tip_cents) values (?, ?, ?)")
+                    .params(poolId, t.paymentId(), t.cents()).update();
+        }
         db.sql("update tip_pool set closed_at = now(), closed_by = ? where id = ?").params(admin.userId(), poolId).update();
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("date", day.toString());
         after.put("seq", seq);
         after.put("tipsCents", v.tipsCents());
+        after.put("refundedCents", v.refundedCents());
         after.put("currency", v.currency());
         after.put("shares", v.members().stream()
                 .map(m -> Map.of("employeeId", m.employeeId().toString(), "shareCents", m.shareCents())).toList());
         audit.record(new AuditLog.Entry(admin.merchantId(), location, AuditLog.Actor.user(admin.userId()), null, "TIP_POOL_CLOSED",
                 "tip_pool", poolId, null, after));
         return ResponseEntity.status(HttpStatus.CREATED).body(new PoolView(poolId, seq, location, day, policy, v.basis(),
-                v.currency(), v.tipsCents(), v.members(), v.skipped(), v.warnings()));
+                v.currency(), v.tipsCents(), v.refundedCents(), v.members(), v.skipped(), v.warnings()));
     }
 
     @GetMapping(path = "/admin/tip-pools", version = "1")
@@ -238,14 +273,14 @@ class TipPoolsController {
     List<PoolView> pools(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin, @RequestParam UUID location,
                          @RequestParam String from, @RequestParam String to) {
         requireReader(admin, location);
-        record Head(UUID id, int seq, LocalDate date, UUID policy, String basis, String currency, long tips) {}
+        record Head(UUID id, int seq, LocalDate date, UUID policy, String basis, String currency, long tips, long refunded) {}
         List<Head> heads = db.sql("""
-                select id, seq, business_date, policy_id, distribution_basis, currency, tips_cents from tip_pool
+                select id, seq, business_date, policy_id, distribution_basis, currency, tips_cents, refunded_cents from tip_pool
                 where location_id = ? and business_date between ? and ? and closed_at is not null
                 order by business_date, seq""")
                 .params(location, date(from), date(to))
                 .query((rs, n) -> new Head(rs.getObject(1, UUID.class), rs.getInt(2), rs.getObject(3, LocalDate.class),
-                        rs.getObject(4, UUID.class), rs.getString(5), rs.getString(6), rs.getLong(7)))
+                        rs.getObject(4, UUID.class), rs.getString(5), rs.getString(6), rs.getLong(7), rs.getLong(8)))
                 .list();
         List<PoolView> out = new ArrayList<>();
         for (Head h : heads) {
@@ -256,7 +291,8 @@ class TipPoolsController {
                     .query((rs, n) -> new MemberView(rs.getObject(1, UUID.class), rs.getString(2), rs.getLong(3), rs.getLong(4),
                             rs.getLong(5)))
                     .list();
-            out.add(new PoolView(h.id(), h.seq(), location, h.date(), h.policy(), h.basis(), h.currency(), h.tips(), members,
+            out.add(new PoolView(h.id(), h.seq(), location, h.date(), h.policy(), h.basis(), h.currency(), h.tips(), h.refunded(),
+                    members,
                     List.of(), List.of()));
         }
         return out;
@@ -288,23 +324,8 @@ class TipPoolsController {
             points.put(r.job(), basis.equals("POINTS") ? r.points() : 1);
         }
 
-        List<Tip> tips = db.sql("""
-                select p.id, p.tip_cents, p.currency from payment p
-                join guest_check g on g.id = coalesce(p.check_id, p.claim_check_id)
-                join orders o on o.id = g.order_id join location l on l.id = o.location_id
-                where o.location_id = ? and p.status = 'SUCCEEDED' and p.tip_cents > 0
-                  and coalesce(o.sold_on, cast(o.opened_at at time zone l.timezone as date)) = ?
-                  and not exists (select 1 from tip_pool_payment t where t.payment_id = p.id)
-                order by p.id""")
-                .params(location, day)
-                .query((rs, n) -> new Tip(rs.getObject(1, UUID.class), rs.getLong(2), rs.getString(3))).list();
-        long tipsCents = 0;
-        for (Tip t : tips) {
-            if (!t.currency().equals(store.currency())) {
-                throw AdminDenied.conflict();
-            }
-            tipsCents = Math.addExact(tipsCents, t.cents());
-        }
+        List<Tip> tips = newTips(location, day, store.currency());
+        long tipsCents = sum(tips);
 
         List<Entry> entries = db.sql("""
                 select t.id, t.employee_id, e.display_name, a.job_id, t.clock_in, t.clock_out, t.needs_review
@@ -383,9 +404,86 @@ class TipPoolsController {
         });
         members.sort(Comparator.comparing(MemberView::displayName).thenComparing(m -> m.employeeId().toString()));
         skipped.sort(Comparator.comparing(SkipView::displayName).thenComparing(k -> k.employeeId().toString()));
-        PoolView view = new PoolView(null, null, location, day, policy, basis, store.currency(), tipsCents, members, skipped,
+        PoolView view = new PoolView(null, null, location, day, policy, basis, store.currency(), tipsCents, 0, members, skipped,
                 List.copyOf(blockers));
-        return new Computed(view, tips, people, start, end, blockers);
+        return new Computed(view, tips, List.of(), people, start, end, blockers, null);
+    }
+
+    /** The day's first closed pool and the day's last sequence number, or null when none is closed yet. */
+    private @Nullable First first(UUID location, LocalDate day) {
+        return db.sql("""
+                select p.id, p.policy_id, p.distribution_basis, p.currency, p.period_start, p.period_end,
+                       (select max(seq) from tip_pool where location_id = p.location_id and business_date = p.business_date)
+                from tip_pool p where p.location_id = ? and p.business_date = ? and p.seq = 1 and p.closed_at is not null""")
+                .params(location, day)
+                .query((rs, n) -> new First(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3),
+                        rs.getString(4), rs.getTimestamp(5).toInstant(), rs.getTimestamp(6).toInstant(), rs.getInt(7)))
+                .optional().orElse(null);
+    }
+
+    /** Tips for a closed day that came in since, split by its first pool's frozen weights; and tips refunded since. */
+    private Computed adjustment(UUID location, LocalDate day, First first) {
+        List<Tip> tips = newTips(location, day, first.currency());
+        long tipsCents = sum(tips);
+        List<Tip> refunds = db.sql("""
+                select t.payment_id, t.tip_cents, p.currency from tip_pool_payment t join tip_pool pool on pool.id = t.pool_id
+                join payment p on p.id = t.payment_id
+                where pool.location_id = ? and pool.business_date = ? and p.status <> 'SUCCEEDED'
+                  and not exists (select 1 from tip_pool_refund r where r.payment_id = t.payment_id)
+                order by t.payment_id""")
+                .params(location, day)
+                .query((rs, n) -> new Tip(rs.getObject(1, UUID.class), rs.getLong(2), rs.getString(3))).list();
+        long refunded = sum(refunds);
+        record Frozen(UUID id, String name, long seconds, long weight) {}
+        List<Frozen> frozen = db.sql("""
+                select m.employee_id, e.display_name, m.seconds, m.weight from tip_pool_member m
+                join employee e on e.id = m.employee_id where m.pool_id = ? order by e.display_name, m.employee_id""")
+                .params(first.id())
+                .query((rs, n) -> new Frozen(rs.getObject(1, UUID.class), rs.getString(2), rs.getLong(3), rs.getLong(4))).list();
+        List<TipShare> shares = frozen.stream().filter(f -> f.weight() > 0).map(f -> new TipShare(f.id(), f.weight())).toList();
+        Map<UUID, Money> split = shares.isEmpty() || tipsCents == 0 ? Map.of()
+                : TipDistributor.distribute(Money.ofCents(tipsCents, CurrencyCode.of(first.currency())), shares);
+        List<MemberView> members = new ArrayList<>();
+        for (Frozen f : frozen) {
+            Money share = split.get(f.id());
+            members.add(new MemberView(f.id(), f.name(), f.seconds(), f.weight(), share == null ? 0 : share.cents()));
+        }
+        List<String> warnings = new ArrayList<>();
+        warnings.add("the day is closed: new tips are split by its frozen hours");
+        if (refunded > 0) {
+            warnings.add("refunded after close: " + refunded + " cents, recorded and not taken back from shares");
+        }
+        PoolView view = new PoolView(null, null, location, day, first.policy(), first.basis(), first.currency(), tipsCents,
+                refunded, members, List.of(), List.copyOf(warnings));
+        return new Computed(view, tips, refunds, Map.of(), first.start(), first.end(), List.of(), first.id());
+    }
+
+    /** Succeeded tips on orders sold that day at the store, not yet in a pool; 409 if one is in another currency. */
+    private List<Tip> newTips(UUID location, LocalDate day, String currency) {
+        List<Tip> tips = db.sql("""
+                select p.id, p.tip_cents, p.currency from payment p
+                join guest_check g on g.id = coalesce(p.check_id, p.claim_check_id)
+                join orders o on o.id = g.order_id join location l on l.id = o.location_id
+                where o.location_id = ? and p.status = 'SUCCEEDED' and p.tip_cents > 0
+                  and coalesce(o.sold_on, cast(o.opened_at at time zone l.timezone as date)) = ?
+                  and not exists (select 1 from tip_pool_payment t where t.payment_id = p.id)
+                order by p.id""")
+                .params(location, day)
+                .query((rs, n) -> new Tip(rs.getObject(1, UUID.class), rs.getLong(2), rs.getString(3))).list();
+        for (Tip t : tips) {
+            if (!t.currency().equals(currency)) {
+                throw AdminDenied.conflict();
+            }
+        }
+        return tips;
+    }
+
+    private static long sum(List<Tip> tips) {
+        long total = 0;
+        for (Tip t : tips) {
+            total = Math.addExact(total, t.cents());
+        }
+        return total;
     }
 
     /** FLSA facts per person for the day: jobs held at the store then (or with time worked there then), and owner status. */

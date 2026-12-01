@@ -332,6 +332,33 @@ class KitchenAdminIT {
         assertThat(a.count("select count(*) from kitchen_printer where location_id = ?", store)).isZero();
     }
 
+    @Test
+    void printerNamesAreUniquePerStoreIgnoringCase() {
+        assertThat(a.call("POST", printersPath(store), printerBody("10.0.0.9").toString(), owner).statusCode()).isEqualTo(201);
+        assertThat(a.call("POST", printersPath(store), printerBody("10.0.0.10").put("name", " grill PRINTER ").toString(), owner)
+                .statusCode()).isEqualTo(409);
+        HttpResponse<String> other = a.call("POST", printersPath(store), printerBody("10.0.0.10").put("name", "Expo").toString(), owner);
+        assertThat(other.statusCode()).isEqualTo(201);
+        String otherId = json(other).get("id").asText();
+        assertThat(a.callIfMatch("PUT", printersPath(store) + "/" + otherId, printerBody("10.0.0.10").toString(), owner, "\"0\"")
+                .statusCode()).isEqualTo(409);
+        assertThat(a.callIfMatch("PUT", printersPath(store) + "/" + otherId,
+                printerBody("10.0.0.10").put("name", "EXPO").toString(), owner, "\"0\"").statusCode()).isEqualTo(200);
+        assertThat(a.count("select count(*) from audit_event where entity_kind = 'kitchen_printer' and location_id = ?", store))
+                .isEqualTo(3);
+    }
+
+    @Test
+    void aStoreHasAtMostTwentyPrinters() {
+        for (int i = 1; i <= 20; i++) {
+            assertThat(a.call("POST", printersPath(store), printerBody("10.0.0." + i).put("name", "P" + i).toString(), owner)
+                    .statusCode()).as("printer " + i).isEqualTo(201);
+        }
+        assertThat(a.call("POST", printersPath(store), printerBody("10.0.0.21").put("name", "P21").toString(), owner)
+                .statusCode()).isEqualTo(422);
+        assertThat(a.count("select count(*) from kitchen_printer where location_id = ?", store)).isEqualTo(20);
+    }
+
     // --- K11d: speed report ---
 
     @Test

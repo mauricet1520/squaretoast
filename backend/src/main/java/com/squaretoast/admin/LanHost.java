@@ -23,7 +23,9 @@ final class LanHost {
         int[] b = new int[4];
         for (int i = 0; i < 4; i++) {
             String p = parts[i];
-            if (p.isEmpty() || p.length() > 3 || !p.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            // ASCII digits only, no leading zeros (some resolvers read "010" as octal)
+            if (p.isEmpty() || p.length() > 3 || !p.chars().allMatch(c -> c >= '0' && c <= '9')
+                    || (p.length() > 1 && p.charAt(0) == '0')) {
                 return false;
             }
             b[i] = Integer.parseInt(p);
@@ -35,15 +37,27 @@ final class LanHost {
                 || (b[0] == 169 && b[1] == 254);
     }
 
+    /** Eight groups of 1-4 hex digits, or fewer with a single "::". */
     private static boolean ipv6(String host) {
-        if (!host.chars().allMatch(c -> c == ':' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+        String[] halves = host.split("::", -1);
+        if (halves.length > 2) {
             return false;
         }
-        String first = host.substring(0, host.indexOf(':'));
-        if (first.isEmpty() || first.length() > 4) {
+        java.util.List<String> groups = new java.util.ArrayList<>();
+        for (String half : halves) {
+            if (!half.isEmpty()) {
+                groups.addAll(java.util.Arrays.asList(half.split(":", -1)));
+            }
+        }
+        for (String g : groups) {
+            if (g.isEmpty() || g.length() > 4 || !g.chars().allMatch(c -> (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                return false;
+            }
+        }
+        if (halves.length == 1 ? groups.size() != 8 : groups.size() > 7) {
             return false;
         }
-        int v = Integer.parseInt(first, 16);
+        int v = halves[0].isEmpty() ? 0 : Integer.parseInt(groups.get(0), 16);
         return (v & 0xfe00) == 0xfc00 || (v & 0xffc0) == 0xfe80;
     }
 }

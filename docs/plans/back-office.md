@@ -827,3 +827,44 @@ Why: B10 gives real hours, and the FLSA pool rules already live in the database 
   - a policy that names a job a later store change makes invalid (for example, the store starts taking a tip credit) makes preview and close 409 until the rule is set again;
   - `GET /admin/tip-pools` takes any date range;
   - the database does not refuse an untipped job in a pool at a tip-credit store; the API does.
+
+## 18. B12 discounts and comps (DRAFT, waiting for the owner's approval)
+
+Why: no discount table exists, so a server cannot take 20% off for a regular or comp a burnt steak, and B14 cannot report net sales (gross − discounts − comps − voids, Square's definition [S4]). Square runs time- and item-scoped discount rules [S6]; Toast gates manager discounts by permission [T8] but cannot show who approved them [T14]. B12 records the applier and the approver on every discount.
+
+- **Discount rules (admin):** `discount(id, merchant_id, owner_scope_kind, owner_scope_id, name, kind, pct_ppm, amount_cents, max_pct_ppm, max_amount_cents, applies_to ('CHECK','ITEM'), comp, needs_approval, schedule, archived_at, version)`.
+  - `kind`: `PCT` (fixed percent, ppm), `AMOUNT` (fixed cents), `OPEN_PCT` / `OPEN_AMOUNT` (the server types the value, capped by `max_*`).
+  - `discount_item(discount_id, catalog_item_id)` limits an ITEM discount to those items; none listed means any item.
+  - `comp` is a 100% ITEM discount that always needs approval and a reason. Reports keep comps apart from discounts.
+  - `schedule`: days of week plus a local start and end time in the store's time zone (an end before the start crosses midnight); empty means any time. Checked when applied, never later.
+  - Scoped like catalog items (merchant, group or store; B5's visibility rules). Live when saved, no publish step.
+  - `GET/POST/PATCH /admin/discounts`, `POST /{id}/archive`: `MENU_EDIT` at the owner scope, If-Match, audited (`DISCOUNT_CHANGED`).
+  - `GET /api/v1/device/discounts` gives the POS the rules visible at its store.
+- **Applying (POS, staff session required):** `POST /api/v1/device/orders/{orderId}/discounts {discountId, lineId?, value?, reason?, approverId?, approverPin?}`; `DELETE .../discounts/{id}` removes one (kept as a row with `removed_at/removed_by`).
+  - Stored: `order_discount(id, order_id, line_id, discount_id, name_snapshot, kind, pct_ppm, amount_cents, comp, reason, applied_by, approved_by, applied_at, removed_at, removed_by)`. The value is frozen when applied; later rule edits never change an order.
+  - Approval: if the rule needs it, or it is a comp, and the signed-in person lacks `DISCOUNT_APPLY_MANAGER`, the request names an approver and their PIN. The approver must have that permission at the store now (B9 resolver). 5 wrong PINs for one approver within 15 minutes lock their approvals for 15 minutes (429), audited.
+  - 409 once the order has any payment that is not FAILED or CANCELED (after that it is a refund, B13). 409 outside the schedule, for an archived rule, or for an item the rule does not cover.
+  - Audit `DISCOUNT_APPLIED` / `DISCOUNT_REMOVED` with applier, approver, reason and cents.
+- **Math (domain `DiscountCalculator`, pure, unit-tested):**
+  - Line amount = qty × (unit price + modifier deltas), as `CheckBalance` does today.
+  - Percent: `amount × ppm / 1,000,000`, rounded half-up to the cent. Item discounts first, then check discounts on what is left.
+  - A check discount is spread over the lines by `SplitAllocator` (pro rata), so each tax category and each split check gets its exact share.
+  - Never more than the line or the check; never negative; stacked discounts stop at zero.
+  - `CheckBalance` subtracts discounts before tax: discounts lower the taxable base. Percentage service charges use the discounted subtotal. Tips are untouched and stay non-taxable.
+  - The balance gains `discountCents` and `compCents`; tip suggestions on the POS stay on the pre-discount subtotal (Android follow-up).
+- **Offline:** discounts that need no approval also go through the outbox as a `DISCOUNT_APPLIED` mutation; the server re-checks the rule and the schedule at the mutation's client time, and a refusal is a normal conflict. Approval discounts and comps need a connection (a PIN cannot be checked offline).
+- **Not in B12:** automatic discounts (happy hour applied without a tap), promo codes and QR guest discounts, BOGO and combo rules, loyalty (guest plan G17), refunds after payment (B13), reports (B14/B15), the Android screens (POS UI slice).
+
+**Defaults for the owner to approve:**
+1. Discounts are live when saved, scoped like catalog items (no publish step).
+2. A comp is a 100% item discount with a reason and always needs a manager.
+3. Discounts lower the taxable amount; percentage service charges use the discounted subtotal.
+4. Manual only in v1: no automatic happy hour, no promo codes.
+5. No new discount once the order has a payment.
+6. Manager-approved discounts and comps need a connection; plain ones work offline.
+
+**Tests (RED first), migration V26 (B12a) and V27 (B12b), in three steps:**
+- B12a rules: `DiscountRuleIT`: `needsMenuEditAtScope`, `openKindNeedsCap`, `compIsItemOnlyAndNeedsApproval`, `editIsAuditedAndNeedsIfMatch`, `otherMerchantIs404`, `deviceSeesOnlyRulesVisibleAtItsStore`.
+- B12a math: `DiscountCalculatorTest`: `pctUsesPpmAndRoundsHalfUpToCent`, `neverExceedsLineOrCheck`, `itemDiscountsBeforeCheckDiscounts`, `checkDiscountSpreadsToTheCent`, `stackedDiscountsStopAtZero`, `scheduleUsesStoreTimezoneAndCrossesMidnight`.
+- B12b apply: `OrderDiscountIT`: `needsStaffSession`, `managerDiscountNeedsApproverWithPermission`, `wrongApproverPinLocksAfterFive`, `outsideScheduleOrArchivedRefused`, `refusedOnceOrderHasPayment`, `valueFrozenWhenRuleChanges`, `removeKeepsRowAndIsAudited`; `TaxDiscountIT`: `discountReducesTaxableBaseTipsStayNonTaxable`, `splitChecksShareCheckDiscountToTheCent`, `serviceChargeOnDiscountedSubtotal`.
+- B12c offline: `OfflineDiscountIT`: `plainDiscountAppliesThroughOutbox`, `approvalDiscountRefusedOffline`, `scheduleJudgedAtClientTime`, `replayIsIdempotent`.

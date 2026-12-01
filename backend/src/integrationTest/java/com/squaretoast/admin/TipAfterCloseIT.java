@@ -145,6 +145,60 @@ class TipAfterCloseIT {
     }
 
     @Test
+    void tipRaisedAfterCloseGoesToAdjustment() {
+        closedDay(DAY);
+        a.db.sql("update payment set tip_cents = 1200, amount_cents = amount_cents + 300 where id = (select payment_id"
+                + " from tip_pool_payment p join tip_pool t on t.id = p.pool_id where t.location_id = ?)").params(east).update();
+        JsonNode second = ok(tp.close(owner, east, DAY, policy), 201);
+        assertThat(second.get("tipsCents").asLong()).as("only the raise").isEqualTo(300);
+        assertThat(shares(second)).containsExactlyInAnyOrderEntriesOf(Map.of(pat.toString(), 200L, sam.toString(), 100L));
+        a.db.sql("update payment set tip_cents = 1000 where id = (select payment_id from tip_pool_payment p"
+                + " join tip_pool t on t.id = p.pool_id where t.location_id = ? and t.seq = 1)").params(east).update();
+        JsonNode third = ok(tp.close(owner, east, DAY, policy), 201);
+        assertThat(third.get("refundedCents").asLong()).as("a cut is recorded like a refund").isEqualTo(200);
+        assertThat(tp.close(owner, east, DAY, policy).statusCode()).isEqualTo(409);
+    }
+
+    @Test
+    void memberBarredSinceCloseSkippedInAdjustment() {
+        closedDay(DAY);
+        a.db.sql("update employee set owner_equity_bps = 2500, owner_active_mgmt = true where id = ?").params(pat).update();
+        tp.tip(east, DAY + "T20:00", 300);
+        JsonNode second = ok(tp.close(owner, east, DAY, policy), 201);
+        assertThat(shares(second)).containsExactlyInAnyOrderEntriesOf(Map.of(sam.toString(), 300L));
+        assertThat(second.get("skipped").get(0).get("employeeId").asString()).isEqualTo(pat.toString());
+    }
+
+    @Test
+    void shiftEndingAtMidnightBeforeClosedDayStillEditable() {
+        UUID late = t.added(owner, sam, server, east, "2026-11-15T22:00", DAY + "T00:00");
+        closedDay(DAY);
+        assertThat(t.patch(owner, late, obj().put("clockIn", ny("2026-11-15T21:00").toString()).put("reason", "earlier"))
+                .statusCode()).as("ends at midnight: does not touch the closed day").isEqualTo(200);
+    }
+
+    @Test
+    void closeRacingTimeEditsNeverFails() throws Exception {
+        UUID patEntry = t.added(owner, pat, server, east, DAY + "T10:00", DAY + "T16:00");
+        t.added(owner, sam, server, east, DAY + "T16:00", DAY + "T19:00");
+        tp.tip(east, DAY + "T12:00", 900);
+        java.util.List<Integer> codes = new java.util.ArrayList<>();
+        try (java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4)) {
+            java.util.List<java.util.concurrent.Future<Integer>> calls = new java.util.ArrayList<>();
+            calls.add(pool.submit(() -> tp.close(owner, east, DAY, policy).statusCode()));
+            for (int i = 0; i < 3; i++) {
+                int minute = 10 + i;
+                calls.add(pool.submit(() -> t.patch(owner, patEntry,
+                        obj().put("clockOut", ny(DAY + "T16:" + minute).toString()).put("reason", "fix")).statusCode()));
+            }
+            for (java.util.concurrent.Future<Integer> f : calls) {
+                codes.add(f.get());
+            }
+        }
+        assertThat(codes).as(codes.toString()).containsOnly(200, 201, 409, 412);
+    }
+
+    @Test
     void offlinePunchInClosedDayKeptNotApplied() {
         String yesterday = LocalDate.now(ZoneId.of("America/New_York")).minusDays(1).toString();
         closedDay(yesterday);

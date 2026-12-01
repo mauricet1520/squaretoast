@@ -31,7 +31,8 @@ class TipPoolDays {
     boolean closed(UUID store, Instant from, @Nullable Instant to) {
         ZoneId zone = ZoneId.of(db.sql("select timezone from location where id = ?").params(store).query(String.class).single());
         LocalDate first = from.atZone(zone).toLocalDate();
-        LocalDate last = (to == null || to.isBefore(from) ? from : to).atZone(zone).toLocalDate();
+        // the end is exclusive: a shift ending at midnight does not touch the next day
+        LocalDate last = (to == null || !to.isAfter(from) ? from : to.minusNanos(1)).atZone(zone).toLocalDate();
         List<LocalDate> days = new ArrayList<>();
         for (LocalDate d = first; !d.isAfter(last) && days.size() < MAX_DAYS; d = d.plusDays(1)) {
             days.add(d);

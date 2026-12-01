@@ -147,7 +147,8 @@ class TipPoolsController {
         }
         UUID before = currentPolicy(location);
         UUID id = UUID.randomUUID();
-        db.sql("insert into tip_policy(id, location_id, basis, created_by) values (?, ?, ?, ?)")
+        // clock_timestamp, taken after the store lock: the newest rule by time is also the last one committed
+        db.sql("insert into tip_policy(id, location_id, basis, created_by, created_at) values (?, ?, ?, ?, clock_timestamp())")
                 .params(id, location, basis, admin.userId()).update();
         for (PolicyJob j : jobs) {
             db.sql("insert into tip_policy_job(policy_id, job_id, points) values (?, ?, ?)")
@@ -190,7 +191,14 @@ class TipPoolsController {
             throw AdminDenied.forbidden();
         }
         LocalDate day = date(body.date());
-        // the store's day, locked: a second close (and from B11c a time edit or a late tip) waits for this one
+        // Lock order: the would-be members' person rows (FOR SHARE), then the store's day (FOR UPDATE). Time edits and
+        // punches lock the person, then the day, so neither side can hold what the other waits for.
+        First guess = first(location, day);
+        if (!policy.equals(guess == null ? currentPolicy(location) : guess.policy())) {
+            throw AdminDenied.conflict();
+        }
+        Set<UUID> locked = lockPeople(guess == null ? memberIds(compute(location, day, policy).view())
+                : db.sql("select employee_id from tip_pool_member where pool_id = ?").params(guess.id()).query(UUID.class).list());
         db.sql("insert into tip_pool_day(location_id, business_date) values (?, ?) on conflict do nothing").params(location, day)
                 .update();
         db.sql("select location_id from tip_pool_day where location_id = ? and business_date = ? for update").params(location, day)
@@ -208,11 +216,15 @@ class TipPoolsController {
         } else {
             // an adjustment: the same rule and weights as the day's first pool; only new tips or refunds to record
             c = adjustment(location, day, first);
-            if (!policy.equals(first.policy()) || (c.view().tipsCents() == 0 && c.refunds().isEmpty())) {
+            if (!policy.equals(first.policy()) || !c.blockers().isEmpty()
+                    || (c.view().tipsCents() == 0 && c.refunds().isEmpty())) {
                 throw AdminDenied.conflict();
             }
         }
         PoolView v = c.view();
+        if (!locked.containsAll(memberIds(v))) {
+            throw AdminDenied.conflict(); // someone joined the day while we waited for the lock: preview again
+        }
         UUID poolId = UUID.randomUUID();
         int seq = first == null ? 1 : first.lastSeq() + 1;
         db.sql("""
@@ -324,7 +336,7 @@ class TipPoolsController {
             points.put(r.job(), basis.equals("POINTS") ? r.points() : 1);
         }
 
-        List<Tip> tips = newTips(location, day, store.currency());
+        List<Tip> tips = changes(location, day, store.currency()).stream().filter(t -> t.cents() > 0).toList();
         long tipsCents = sum(tips);
 
         List<Entry> entries = db.sql("""
@@ -421,61 +433,103 @@ class TipPoolsController {
                 .optional().orElse(null);
     }
 
-    /** Tips for a closed day that came in since, split by its first pool's frozen weights; and tips refunded since. */
+    /**
+     * Tips for a closed day that came in or rose since, split by its first pool's frozen weights; and tips refunded or cut
+     * since. Someone barred by FLSA since the close (say, now a 20% owner in active management) is skipped and the rest
+     * share their part, since the database will not seat them in a new pool.
+     */
     private Computed adjustment(UUID location, LocalDate day, First first) {
-        List<Tip> tips = newTips(location, day, first.currency());
+        List<Tip> changes = changes(location, day, first.currency());
+        List<Tip> tips = changes.stream().filter(t -> t.cents() > 0).toList();
+        List<Tip> refunds = changes.stream().filter(t -> t.cents() < 0)
+                .map(t -> new Tip(t.paymentId(), -t.cents(), t.currency())).toList();
         long tipsCents = sum(tips);
-        List<Tip> refunds = db.sql("""
-                select t.payment_id, t.tip_cents, p.currency from tip_pool_payment t join tip_pool pool on pool.id = t.pool_id
-                join payment p on p.id = t.payment_id
-                where pool.location_id = ? and pool.business_date = ? and p.status <> 'SUCCEEDED'
-                  and not exists (select 1 from tip_pool_refund r where r.payment_id = t.payment_id)
-                order by t.payment_id""")
-                .params(location, day)
-                .query((rs, n) -> new Tip(rs.getObject(1, UUID.class), rs.getLong(2), rs.getString(3))).list();
         long refunded = sum(refunds);
+        boolean tipCredit = db.sql("select uses_tip_credit from location where id = ?").params(location).query(Boolean.class).single();
         record Frozen(UUID id, String name, long seconds, long weight) {}
         List<Frozen> frozen = db.sql("""
                 select m.employee_id, e.display_name, m.seconds, m.weight from tip_pool_member m
                 join employee e on e.id = m.employee_id where m.pool_id = ? order by e.display_name, m.employee_id""")
                 .params(first.id())
                 .query((rs, n) -> new Frozen(rs.getObject(1, UUID.class), rs.getString(2), rs.getLong(3), rs.getLong(4))).list();
-        List<TipShare> shares = frozen.stream().filter(f -> f.weight() > 0).map(f -> new TipShare(f.id(), f.weight())).toList();
+        Map<UUID, Person> people = people(location, frozen.stream().map(Frozen::id).collect(java.util.stream.Collectors.toSet()),
+                first.start(), first.end());
+        List<SkipView> skipped = new ArrayList<>();
+        List<Frozen> kept = new ArrayList<>();
+        for (Frozen f : frozen) {
+            Person p = people.get(f.id());
+            if (p == null) {
+                skipped.add(new SkipView(f.id(), f.name(), "no longer on record at this store for that day"));
+            } else if (p.owner()) {
+                skipped.add(new SkipView(f.id(), f.name(), "owner of 20% or more in active management"));
+            } else if (p.boss()) {
+                skipped.add(new SkipView(f.id(), f.name(), "holds a manager or supervisor job at this store"));
+            } else if (p.boh() && tipCredit) {
+                skipped.add(new SkipView(f.id(), f.name(), "back-of-house job at a tip-credit store"));
+            } else {
+                kept.add(f);
+            }
+        }
+        List<TipShare> shares = kept.stream().filter(f -> f.weight() > 0).map(f -> new TipShare(f.id(), f.weight())).toList();
         Map<UUID, Money> split = shares.isEmpty() || tipsCents == 0 ? Map.of()
                 : TipDistributor.distribute(Money.ofCents(tipsCents, CurrencyCode.of(first.currency())), shares);
         List<MemberView> members = new ArrayList<>();
-        for (Frozen f : frozen) {
+        for (Frozen f : kept) {
             Money share = split.get(f.id());
             members.add(new MemberView(f.id(), f.name(), f.seconds(), f.weight(), share == null ? 0 : share.cents()));
         }
         List<String> warnings = new ArrayList<>();
         warnings.add("the day is closed: new tips are split by its frozen hours");
         if (refunded > 0) {
-            warnings.add("refunded after close: " + refunded + " cents, recorded and not taken back from shares");
+            warnings.add("refunded or cut after close: " + refunded + " cents, recorded and not taken back from shares");
+        }
+        List<String> blockers = new ArrayList<>();
+        if (tipsCents > 0 && shares.isEmpty()) {
+            blockers.add("nobody from the closed pool may receive these tips");
         }
         PoolView view = new PoolView(null, null, location, day, first.policy(), first.basis(), first.currency(), tipsCents,
-                refunded, members, List.of(), List.copyOf(warnings));
-        return new Computed(view, tips, refunds, Map.of(), first.start(), first.end(), List.of(), first.id());
+                refunded, members, skipped, List.copyOf(warnings));
+        return new Computed(view, tips, refunds, people, first.start(), first.end(), blockers, first.id());
     }
 
-    /** Succeeded tips on orders sold that day at the store, not yet in a pool; 409 if one is in another currency. */
-    private List<Tip> newTips(UUID location, LocalDate day, String currency) {
-        List<Tip> tips = db.sql("""
-                select p.id, p.tip_cents, p.currency from payment p
+    /**
+     * Per payment on orders sold that day at the store: what it should have in pools now (its tip if it succeeded, else
+     * nothing) less what is already pooled. Positive is a new or raised tip, negative a refund or cut; zero rows are left
+     * out. 409 if one is in another currency.
+     */
+    private List<Tip> changes(UUID location, LocalDate day, String currency) {
+        List<Tip> out = db.sql("""
+                select p.id, p.currency,
+                       (case when p.status = 'SUCCEEDED' then p.tip_cents else 0 end)
+                       - coalesce((select sum(t.tip_cents) from tip_pool_payment t where t.payment_id = p.id), 0)
+                       + coalesce((select sum(r.tip_cents) from tip_pool_refund r where r.payment_id = p.id), 0)
+                from payment p
                 join guest_check g on g.id = coalesce(p.check_id, p.claim_check_id)
                 join orders o on o.id = g.order_id join location l on l.id = o.location_id
-                where o.location_id = ? and p.status = 'SUCCEEDED' and p.tip_cents > 0
-                  and coalesce(o.sold_on, cast(o.opened_at at time zone l.timezone as date)) = ?
-                  and not exists (select 1 from tip_pool_payment t where t.payment_id = p.id)
+                where o.location_id = ? and coalesce(o.sold_on, cast(o.opened_at at time zone l.timezone as date)) = ?
                 order by p.id""")
                 .params(location, day)
-                .query((rs, n) -> new Tip(rs.getObject(1, UUID.class), rs.getLong(2), rs.getString(3))).list();
-        for (Tip t : tips) {
+                .query((rs, n) -> new Tip(rs.getObject(1, UUID.class), rs.getLong(3), rs.getString(2))).list()
+                .stream().filter(t -> t.cents() != 0).toList();
+        for (Tip t : out) {
             if (!t.currency().equals(currency)) {
                 throw AdminDenied.conflict();
             }
         }
-        return tips;
+        return out;
+    }
+
+    private static List<UUID> memberIds(PoolView v) {
+        return v.members().stream().map(MemberView::employeeId).toList();
+    }
+
+    /** Takes the people's rows FOR SHARE in id order, the first lock a close takes; returns the ids locked. */
+    private Set<UUID> lockPeople(List<UUID> ids) {
+        if (ids.isEmpty()) {
+            return Set.of();
+        }
+        return new HashSet<>(db.sql("select id from employee where id = any(?::uuid[]) order by id for share")
+                .params((Object) ids.stream().map(UUID::toString).toArray(String[]::new)).query(UUID.class).list());
     }
 
     private static long sum(List<Tip> tips) {

@@ -23,13 +23,15 @@ alter table tip_pool_member
     add column weight       bigint not null default 0 check (weight >= 0),
     add column share_cents  bigint not null default 0 check (share_cents >= 0);
 
--- Which tips went into which pool, with the amount at the time: a tip is pooled once, and a later change shows.
+-- Which tips went into which pool, with the amount pooled. A tip raised after close adds a row in a later pool for the
+-- difference, so the rows for a payment always sum to what was pooled (less tip_pool_refund rows, V25).
 create table tip_pool_payment (
     pool_id     uuid   not null references tip_pool (id),
-    payment_id  uuid   not null unique references payment (id),
+    payment_id  uuid   not null references payment (id),
     tip_cents   bigint not null check (tip_cents >= 0),
     primary key (pool_id, payment_id)
 );
+create index tip_pool_payment_payment on tip_pool_payment (payment_id);
 
 create function enforce_tip_pool_payment_frozen() returns trigger language plpgsql as $$
 begin

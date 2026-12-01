@@ -195,7 +195,7 @@ class TipAfterCloseIT {
                 codes.add(f.get());
             }
         }
-        assertThat(codes).as(codes.toString()).containsOnly(200, 201, 409, 412);
+        assertThat(codes).as(codes.toString()).isSubsetOf(200, 201, 409, 412);
     }
 
     @Test

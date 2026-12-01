@@ -53,12 +53,18 @@ class CatalogItemsController {
 
     record ItemView(UUID id, String name, String taxCategory, String temp, int defaultCourse, long basePriceCents,
                     String currency, ScopeKind ownerScopeKind, UUID ownerScopeId, long version, boolean archived,
-                    List<OverrideView> overrides, List<LevelPriceView> levelPrices) {}
+                    List<OverrideView> overrides, List<LevelPriceView> levelPrices, @Nullable Integer prepS) {}
+
+    /** K11a: the whole prep time in seconds; null means "start now" (docs/plans/kds-ops.md §10.9). */
+    record PrepRequest(@Nullable Integer prepS) {}
+
+    static final int MAX_PREP_S = 7200;
 
     record PriceView(long priceCents, String currency, CatalogPrice.Source source) {}
 
     private record Item(UUID id, ScopeKind ownerKind, UUID ownerId, String name, String taxCategory, String temp,
-                        int defaultCourse, long baseCents, String currency, long version, boolean archived) {}
+                        int defaultCourse, long baseCents, String currency, long version, boolean archived,
+                        @Nullable Integer prepS) {}
 
     private final JdbcClient db;
     private final AdminAccess access;
@@ -177,6 +183,43 @@ class CatalogItemsController {
                 .params(name, taxCategory, temp, course, base, id, i.version()).update();
         audit.record(new AuditLog.Entry(admin.merchantId(), locationOf(i), AuditLog.Actor.user(admin.userId()), null,
                 "CATALOG_ITEM_UPDATED", "catalog_item", id, before, after));
+        return withTag(view(own(admin, id, false)));
+    }
+
+    /** K11a: a kitchen prep time on the item, live at each store on the next publish. Needs MENU_EDIT, like any edit. */
+    @PutMapping(path = "/admin/catalog/items/{id}/prep-time", version = "1")
+    @Transactional
+    ResponseEntity<ItemView> setPrep(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin, @PathVariable UUID id,
+                                     @RequestHeader(name = "If-Match", required = false) @Nullable String ifMatch,
+                                     @RequestBody PrepRequest body) {
+        Item i = own(admin, id, true);
+        if (ifMatch == null) {
+            throw AdminDenied.preconditionRequired();
+        }
+        if (!access.at(admin, i.ownerKind(), i.ownerId()).contains(Permission.MENU_EDIT)) {
+            throw AdminDenied.forbidden();
+        }
+        if (i.archived()) {
+            throw AdminDenied.conflict();
+        }
+        if (version(ifMatch) != i.version()) {
+            throw AdminDenied.preconditionFailed();
+        }
+        Integer prep = body.prepS();
+        if (prep != null && (prep < 0 || prep > MAX_PREP_S)) {
+            throw AdminDenied.badRequest();
+        }
+        if (java.util.Objects.equals(prep, i.prepS())) {
+            return withTag(view(i));
+        }
+        db.sql("update catalog_item set prep_s = ?, version = version + 1 where id = ? and version = ?")
+                .params(java.util.Arrays.asList(prep, id, i.version())).update();
+        Map<String, @Nullable Object> before = new LinkedHashMap<>();
+        Map<String, @Nullable Object> after = new LinkedHashMap<>();
+        before.put("prepS", i.prepS());
+        after.put("prepS", prep);
+        audit.record(new AuditLog.Entry(admin.merchantId(), locationOf(i), AuditLog.Actor.user(admin.userId()), null,
+                "CATALOG_ITEM_PREP_SET", "catalog_item", id, before, after));
         return withTag(view(own(admin, id, false)));
     }
 
@@ -312,7 +355,7 @@ class CatalogItemsController {
 
     private static final String SELECT = """
             select id, owner_scope_kind, owner_scope_id, name, tax_category, temp, default_course, base_price_cents, currency,
-                   version, archived_at is not null as archived from catalog_item""";
+                   version, archived_at is not null as archived, prep_s from catalog_item""";
 
     /** The item, inside the caller's merchant, else 404. {@code lock} takes a row lock for a change. */
     private Item own(AdminPrincipal admin, UUID id, boolean lock) {
@@ -387,7 +430,7 @@ class CatalogItemsController {
                 .params(i.id()).query((rs, n) -> new LevelPriceView(rs.getObject("price_level_id", UUID.class), rs.getLong("price_cents")))
                 .list();
         return new ItemView(i.id(), i.name(), i.taxCategory(), i.temp(), i.defaultCourse(), i.baseCents(), i.currency(),
-                i.ownerKind(), i.ownerId(), i.version(), i.archived(), overrides, levels);
+                i.ownerKind(), i.ownerId(), i.version(), i.archived(), overrides, levels, i.prepS());
     }
 
     private static ResponseEntity<ItemView> withTag(ItemView v) {
@@ -466,6 +509,6 @@ class CatalogItemsController {
         return new Item(rs.getObject("id", UUID.class), ScopeKind.valueOf(rs.getString("owner_scope_kind")),
                 rs.getObject("owner_scope_id", UUID.class), rs.getString("name"), rs.getString("tax_category"),
                 rs.getString("temp"), rs.getInt("default_course"), rs.getLong("base_price_cents"), rs.getString("currency"),
-                rs.getLong("version"), rs.getBoolean("archived"));
+                rs.getLong("version"), rs.getBoolean("archived"), rs.getObject("prep_s", Integer.class));
     }
 }

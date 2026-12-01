@@ -46,13 +46,15 @@ class CatalogPublishController {
 
     record MenuChanged(long menuVersion) {}
 
-    private record PubItem(UUID id, String name, String taxCategory, String temp, int course, long priceCents) {}
+    private record PubItem(UUID id, String name, String taxCategory, String temp, int course, long priceCents,
+                           @Nullable Integer prepS) {}
 
     private record PubGroup(UUID id, String name, int min, int max) {}
 
     private record PubOption(UUID id, UUID groupId, String name, long delta) {}
 
-    private record StoreItem(String name, long priceCents, String taxCategory, int course, String temp, boolean active) {}
+    private record StoreItem(String name, long priceCents, String taxCategory, int course, String temp, boolean active,
+                             @Nullable Integer prepS) {}
 
     private record StoreGroup(String name, int min, int max) {}
 
@@ -154,7 +156,7 @@ class CatalogPublishController {
 
         List<PubItem> items = new ArrayList<>();
         db.sql("""
-                select x.id, x.name, x.tax_category, x.temp, x.default_course, x.base_price_cents, x.currency,
+                select x.id, x.name, x.tax_category, x.temp, x.default_course, x.base_price_cents, x.currency, x.prep_s,
                        (select p.price_cents from location l
                           join price_level pl on pl.id = l.price_level_id and pl.archived_at is null
                           join catalog_price_level_price p on p.price_level_id = pl.id and p.item_id = x.id
@@ -171,7 +173,8 @@ class CatalogPublishController {
                         throw AdminDenied.unprocessable(); // priced in another currency than the store
                     }
                     items.add(new PubItem(rs.getObject("id", UUID.class), rs.getString("name"), rs.getString("tax_category"),
-                            rs.getString("temp"), rs.getInt("default_course"), r.priceCents()));
+                            rs.getString("temp"), rs.getInt("default_course"), r.priceCents(),
+                            rs.getObject("prep_s", Integer.class)));
                     return n;
                 }).list();
 
@@ -251,11 +254,11 @@ class CatalogPublishController {
                     return n;
                 }).list();
         Map<UUID, StoreItem> storeItems = new HashMap<>();
-        db.sql("select id, name, price_cents, tax_category, default_course, temp, active from menu_item where location_id = ?")
+        db.sql("select id, name, price_cents, tax_category, default_course, temp, active, prep_s from menu_item where location_id = ?")
                 .params(location)
                 .query((rs, n) -> storeItems.put(rs.getObject("id", UUID.class), new StoreItem(rs.getString("name"),
                         rs.getLong("price_cents"), rs.getString("tax_category"), rs.getInt("default_course"), rs.getString("temp"),
-                        rs.getBoolean("active"))))
+                        rs.getBoolean("active"), rs.getObject("prep_s", Integer.class))))
                 .list();
         Map<UUID, StoreGroup> storeGroups = new HashMap<>();
         db.sql("select id, name, min_select, max_select from modifier_group where location_id = ?")
@@ -315,7 +318,7 @@ class CatalogPublishController {
             }
             boolean differs = !s.name().equals(i.name()) || s.priceCents() != i.priceCents()
                     || !s.taxCategory().equals(i.taxCategory()) || s.course() != i.course() || !s.temp().equals(i.temp())
-                    || !s.active() || !storeLinks.getOrDefault(storeId, Map.of()).equals(links.get(i.id()));
+                    || !s.active() || !Objects.equals(s.prepS(), i.prepS()) || !storeLinks.getOrDefault(storeId, Map.of()).equals(links.get(i.id()));
             if (differs) {
                 changed++;
                 touched.add(i.id());
@@ -551,16 +554,20 @@ class CatalogPublishController {
             if (storeId == null) {
                 storeId = UUID.randomUUID();
                 db.sql("""
-                        insert into menu_item(id, location_id, name, price_cents, tax_category, default_course, temp, active)
-                        values (?, ?, ?, ?, ?, ?, ?, true)""")
-                        .params(storeId, location, i.name(), i.priceCents(), i.taxCategory(), i.course(), i.temp()).update();
+                        insert into menu_item(id, location_id, name, price_cents, tax_category, default_course, temp, active, prep_s)
+                        values (?, ?, ?, ?, ?, ?, ?, true, ?)""")
+                        .params(java.util.Arrays.asList(storeId, location, i.name(), i.priceCents(), i.taxCategory(), i.course(),
+                                i.temp(), i.prepS()))
+                        .update();
                 remember(ITEM, i.id(), location, storeId, mapped);
             } else {
                 // Only catalog fields: station, visibility and inventory links stay the store's own.
                 db.sql("""
                         update menu_item set name = ?, price_cents = ?, tax_category = ?, default_course = ?, temp = ?,
-                                             active = true, version = version + 1 where id = ? and location_id = ?""")
-                        .params(i.name(), i.priceCents(), i.taxCategory(), i.course(), i.temp(), storeId, location).update();
+                                             prep_s = ?, active = true, version = version + 1 where id = ? and location_id = ?""")
+                        .params(java.util.Arrays.asList(i.name(), i.priceCents(), i.taxCategory(), i.course(), i.temp(),
+                                i.prepS(), storeId, location))
+                        .update();
             }
             // Re-link: drop this item's links to catalog-made groups, then add the wanted ones. Hand-made links stay.
             db.sql("""

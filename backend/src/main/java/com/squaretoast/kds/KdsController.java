@@ -48,8 +48,8 @@ class KdsController {
     /** Timer colours: the location's (or the defaults), and each station that overrides them. */
     record SettingsView(int warnAfterSeconds, int lateAfterSeconds, List<StationTimers> stations) {}
 
-    static final int DEFAULT_WARN_S = 480;
-    static final int DEFAULT_LATE_S = 900;
+    static final int DEFAULT_WARN_S = KdsTimerDefaults.WARN_S;
+    static final int DEFAULT_LATE_S = KdsTimerDefaults.LATE_S;
 
     record StreamTicket(String ticket, int expiresInSeconds) {}
 

@@ -125,7 +125,8 @@ class KitchenAdminIT {
         return db.sql("""
                 select m.prep_s from menu_item m join catalog_publication p on p.store_row_id = m.id
                 where p.catalog_kind = 'ITEM' and p.catalog_id = ? and p.location_id = ?""")
-                .params(catalogItem, store).query((rs, n) -> rs.getObject(1, Integer.class)).single();
+                .params(catalogItem, store).query((rs, n) -> java.util.Optional.ofNullable(rs.getObject(1, Integer.class)))
+                .single().orElse(null);
     }
 
     private String kitchenPath(UUID location) {

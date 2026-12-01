@@ -50,7 +50,12 @@ class OrderDiscountsController {
 
     record Problem(String error) {}
 
-    private record Order(UUID id, UUID merchant, ZoneId zone) {}
+    private record Order(UUID id, UUID merchant, ZoneId zone, Instant openedAt) {}
+
+    record OfflineRequest(@Nullable UUID clientId, @Nullable UUID employeeId, @Nullable UUID discountId, @Nullable UUID lineId,
+                          @Nullable Long value, @Nullable String reason, @Nullable Instant appliedAt) {}
+
+    private record Prepared(Rule rule, @Nullable UUID line, boolean percent, long value, @Nullable String reason) {}
 
     private record Rule(UUID id, ScopeKind ownerKind, UUID ownerId, String name, String kind, @Nullable Long pctPpm,
                         @Nullable Long amountCents, @Nullable Long maxPctPpm, @Nullable Long maxAmountCents,
@@ -85,11 +90,88 @@ class OrderDiscountsController {
             throw AdminDenied.badRequest();
         }
         Order order = lockOrder(orderId, device.locationId());
+        Prepared p = prepare(device, order, discountId, body.lineId(), body.value(), body.reason(), Instant.now());
+        Rule rule = p.rule();
+
+        UUID approvedBy = null;
+        if (rule.needsApproval() || rule.comp()) {
+            if (access.posPermissions(staff.appUserId(), order.merchant(), device.locationId())
+                    .contains(Permission.DISCOUNT_APPLY_MANAGER)) {
+                approvedBy = staff.employeeId();
+            } else {
+                ResponseEntity<?> refused = approve(device, order.merchant(), staff.employeeId(), body);
+                if (refused != null) {
+                    return refused;
+                }
+                approvedBy = body.approverId();
+            }
+        }
+        UUID id = save(device, order, p, staff.employeeId(), approvedBy);
+        return ResponseEntity.created(URI.create("/api/v1/device/orders/" + orderId + "/discounts/" + id)).body(new Applied(id));
+    }
+
+    /**
+     * B12c: a discount the POS applied while offline, sent later on the device token alone. Only a rule that needs no
+     * approval (and is not a comp); only for someone signed in on this POS at {@code appliedAt}. The schedule is judged
+     * at {@code appliedAt} when it lies between the order's opening and now, else at server time. Replays of the same
+     * {@code clientId} give the same answer; other content under that id is 409. 404 while the order has not synced.
+     */
+    @PostMapping(path = "/device/orders/{orderId}/discounts/offline", version = "1")
+    @Transactional
+    ResponseEntity<Applied> offline(@RequestAttribute(DevicePrincipal.ATTRIBUTE) DevicePrincipal device,
+                                    @PathVariable UUID orderId, @RequestBody OfflineRequest body) {
+        UUID client = body.clientId();
+        UUID person = body.employeeId();
+        UUID discountId = body.discountId();
+        Instant at = body.appliedAt();
+        if (client == null || person == null || discountId == null || at == null) {
+            throw AdminDenied.badRequest();
+        }
+        Order order = lockOrder(orderId, device.locationId());
+        String hash = java.util.HexFormat.of().formatHex(StaffSessions.sha256(String.join("|", "DISCOUNT", orderId.toString(),
+                person.toString(), discountId.toString(), String.valueOf(body.lineId()), String.valueOf(body.value()),
+                String.valueOf(body.reason()), at.toString())));
+        record Prior(String hash, UUID discount) {}
+        Prior prior = db.sql("select hash, order_discount_id from offline_order_discount where device_id = ? and client_id = ?")
+                .params(device.deviceId(), client).query((rs, n) -> new Prior(rs.getString(1), rs.getObject(2, UUID.class)))
+                .optional().orElse(null);
+        if (prior != null) {
+            if (!prior.hash().equals(hash)) {
+                throw AdminDenied.conflict();
+            }
+            return ResponseEntity.created(URI.create("/api/v1/device/orders/" + orderId + "/discounts/" + prior.discount()))
+                    .body(new Applied(prior.discount()));
+        }
+        boolean hadSession = db.sql("""
+                select count(*) from staff_session s
+                where s.employee_id = ? and s.device_id = ? and s.location_id = ?
+                  and ? between s.created_at - interval '5 minutes' and least(s.revoked_at, s.expires_at) + interval '5 minutes'""")
+                .params(person, device.deviceId(), device.locationId(), java.sql.Timestamp.from(at)).query(Long.class).single() > 0;
+        if (!hadSession) {
+            throw AdminDenied.conflict(); // final: the outbox drops it
+        }
+        // the device's clock is believed only between the order's opening and now
+        Instant now = Instant.now();
+        Instant judged = at.isBefore(order.openedAt()) || at.isAfter(now) ? now : at;
+        Prepared p = prepare(device, order, discountId, body.lineId(), body.value(), body.reason(), judged);
+        if (p.rule().needsApproval() || p.rule().comp()) {
+            throw AdminDenied.conflict(); // a PIN cannot be checked offline
+        }
+        UUID id = save(device, order, p, person, null);
+        db.sql("insert into offline_order_discount(device_id, client_id, hash, order_discount_id) values (?, ?, ?, ?)")
+                .params(device.deviceId(), client, hash, id).update();
+        return ResponseEntity.created(URI.create("/api/v1/device/orders/" + orderId + "/discounts/" + id)).body(new Applied(id));
+    }
+
+    /** The checks shared by online and offline: the rule, its schedule at {@code at}, the line, the value, no payment. */
+    private Prepared prepare(DevicePrincipal device, Order order, UUID discountId, @Nullable UUID line, @Nullable Long typed,
+                             @Nullable String rawReason, Instant at) {
+        UUID orderId = order.id();
         Rule rule = db.sql(SELECT + " where id = ? and merchant_id = ?").params(discountId, order.merchant())
                 .query(OrderDiscountsController::rule).optional()
                 .filter(r -> covers(r, device.locationId()))
                 .orElseThrow(AdminDenied::notFound);
-        if (rule.archived() || !open(rule, order.zone())) {
+        if (rule.archived() || !open(rule, order.zone(), at)) {
             throw AdminDenied.conflict();
         }
         String currency = db.sql("select currency from location where id = ?").params(device.locationId()).query(String.class).single();
@@ -97,7 +179,6 @@ class OrderDiscountsController {
             throw AdminDenied.conflict();
         }
 
-        UUID line = body.lineId();
         if (rule.appliesTo().equals("ITEM") != (line != null)) {
             throw AdminDenied.badRequest();
         }
@@ -112,7 +193,6 @@ class OrderDiscountsController {
         // the frozen value: the rule's own, or the value typed for an open rule, within its cap
         boolean percent = rule.kind().equals("PCT") || rule.kind().equals("OPEN_PCT");
         long value;
-        Long typed = body.value();
         if (rule.kind().startsWith("OPEN_")) {
             if (typed == null) {
                 throw AdminDenied.badRequest();
@@ -129,46 +209,38 @@ class OrderDiscountsController {
             Long fixed = percent ? rule.pctPpm() : rule.amountCents();
             value = fixed == null ? 0 : fixed;
         }
-        String reason = body.reason() == null ? null : CatalogItemsController.text(body.reason(), MAX_REASON);
+        String reason = rawReason == null ? null : CatalogItemsController.text(rawReason, MAX_REASON);
         if (rule.comp() && reason == null) {
             throw AdminDenied.badRequest();
         }
         requireNoPayment(orderId);
+        return new Prepared(rule, line, percent, value, reason);
+    }
 
-        UUID approvedBy = null;
-        if (rule.needsApproval() || rule.comp()) {
-            if (access.posPermissions(staff.appUserId(), order.merchant(), device.locationId())
-                    .contains(Permission.DISCOUNT_APPLY_MANAGER)) {
-                approvedBy = staff.employeeId();
-            } else {
-                ResponseEntity<?> refused = approve(device, order.merchant(), staff.employeeId(), body);
-                if (refused != null) {
-                    return refused;
-                }
-                approvedBy = body.approverId();
-            }
-        }
-
+    /** Stores the frozen discount and audits it; returns its id. */
+    private UUID save(DevicePrincipal device, Order order, Prepared p, UUID appliedBy, @Nullable UUID approvedBy) {
         UUID id = UUID.randomUUID();
+        Rule rule = p.rule();
         db.sql("""
                 insert into order_discount(id, order_id, line_id, discount_id, name_snapshot, kind, pct_ppm, amount_cents,
                                            comp, reason, applied_by, approved_by)
                 values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
-                .params(Arrays.asList(id, orderId, line, rule.id(), rule.name(), percent ? "PCT" : "AMOUNT",
-                        percent ? value : null, percent ? null : value, rule.comp(), reason, staff.employeeId(), approvedBy))
+                .params(Arrays.asList(id, order.id(), p.line(), rule.id(), rule.name(), p.percent() ? "PCT" : "AMOUNT",
+                        p.percent() ? p.value() : null, p.percent() ? null : p.value(), rule.comp(), p.reason(), appliedBy,
+                        approvedBy))
                 .update();
         Map<String, Object> after = new LinkedHashMap<>();
-        after.put("orderId", orderId);
-        after.put("lineId", line);
+        after.put("orderId", order.id());
+        after.put("lineId", p.line());
         after.put("discountId", rule.id());
         after.put("name", rule.name());
-        after.put(percent ? "pctPpm" : "amountCents", value);
+        after.put(p.percent() ? "pctPpm" : "amountCents", p.value());
         after.put("comp", rule.comp());
-        after.put("reason", reason);
+        after.put("reason", p.reason());
         after.put("approvedBy", approvedBy);
-        audit.record(new AuditLog.Entry(order.merchant(), device.locationId(), AuditLog.Actor.employee(staff.employeeId()), null,
+        audit.record(new AuditLog.Entry(order.merchant(), device.locationId(), AuditLog.Actor.employee(appliedBy), null,
                 "DISCOUNT_APPLIED", "order_discount", id, null, after));
-        return ResponseEntity.created(URI.create("/api/v1/device/orders/" + orderId + "/discounts/" + id)).body(new Applied(id));
+        return id;
     }
 
     @DeleteMapping(path = "/device/orders/{orderId}/discounts/{id}", version = "1")
@@ -273,10 +345,11 @@ class OrderDiscountsController {
      */
     private Order lockOrder(UUID orderId, UUID store) {
         Order order = db.sql("""
-                select o.id, l.merchant_id, l.timezone from orders o join location l on l.id = o.location_id
+                select o.id, l.merchant_id, l.timezone, o.opened_at from orders o join location l on l.id = o.location_id
                 where o.id = ? and o.location_id = ? for update of o""")
                 .params(orderId, store)
-                .query((rs, n) -> new Order(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), ZoneId.of(rs.getString(3))))
+                .query((rs, n) -> new Order(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), ZoneId.of(rs.getString(3)),
+                        rs.getTimestamp(4).toInstant()))
                 .optional().orElseThrow(AdminDenied::notFound);
         db.sql("select id from guest_check where order_id = ? order by id for update").params(orderId).query(UUID.class).list();
         return order;
@@ -303,7 +376,7 @@ class OrderDiscountsController {
         };
     }
 
-    private static boolean open(Rule r, ZoneId zone) {
+    private static boolean open(Rule r, ZoneId zone, Instant at) {
         Integer days = r.days();
         LocalTime start = r.start();
         LocalTime end = r.end();
@@ -316,7 +389,7 @@ class OrderDiscountsController {
                 on.add(d);
             }
         }
-        return new DiscountSchedule(on, start, end).isOpen(Instant.now(), zone);
+        return new DiscountSchedule(on, start, end).isOpen(at, zone);
     }
 
     /** An item rule listing no items covers every item; otherwise the line's item must be one published from them. */

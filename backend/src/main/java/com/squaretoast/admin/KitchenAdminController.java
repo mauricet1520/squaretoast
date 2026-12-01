@@ -15,6 +15,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,6 +44,7 @@ class KitchenAdminController {
     static final Duration MAX_REPORT_RANGE = Duration.ofDays(92);
     private static final Set<String> MODES = Set.of("ALWAYS", "FALLBACK", "OFF");
     private static final Set<Integer> WIDTHS = Set.of(32, 42, 48);
+    private static final int MAX_PRINTERS = 20;
 
     record StationTimes(@Nullable UUID stationId, @Nullable Integer warnAfterS, @Nullable Integer lateAfterS) {}
 
@@ -191,11 +193,22 @@ class KitchenAdminController {
                                        @PathVariable UUID location, @RequestBody PrinterRequest body) {
         require(admin, location, Permission.LOCATION_EDIT);
         Printer p = printer(body, location);
+        // Lock the store row so two adds at once cannot both pass the cap.
+        db.sql("select id from location where id = ? for update").params(location).query().listOfRows();
+        long count = db.sql("select count(*) from kitchen_printer where location_id = ?").params(location)
+                .query(Long.class).single();
+        if (count >= MAX_PRINTERS) {
+            throw AdminDenied.unprocessable();
+        }
         UUID id = UUID.randomUUID();
-        db.sql("""
-                insert into kitchen_printer(id, location_id, station_id, name, host, port, width, mode)
-                values (?, ?, ?, ?, ?, ?, ?, ?)""")
-                .params(Arrays.asList(id, location, p.stationId(), p.name(), p.host(), p.port(), p.width(), p.mode())).update();
+        try {
+            db.sql("""
+                    insert into kitchen_printer(id, location_id, station_id, name, host, port, width, mode)
+                    values (?, ?, ?, ?, ?, ?, ?, ?)""")
+                    .params(Arrays.asList(id, location, p.stationId(), p.name(), p.host(), p.port(), p.width(), p.mode())).update();
+        } catch (DuplicateKeyException e) {
+            throw AdminDenied.conflict(); // another printer at this store has the name
+        }
         audit.record(new AuditLog.Entry(admin.merchantId(), location, AuditLog.Actor.user(admin.userId()), null,
                 "KITCHEN_PRINTER_ADDED", "kitchen_printer", id, null, p));
         return ResponseEntity.created(URI.create("/api/v1/admin/locations/" + location + "/printers/" + id)).eTag("0")
@@ -217,11 +230,15 @@ class KitchenAdminController {
         if (CatalogItemsController.version(ifMatch) != before.version()) {
             throw AdminDenied.preconditionFailed();
         }
-        db.sql("""
-                update kitchen_printer set station_id = ?, name = ?, host = ?, port = ?, width = ?, mode = ?,
-                    version = version + 1 where id = ? and version = ?""")
-                .params(Arrays.asList(p.stationId(), p.name(), p.host(), p.port(), p.width(), p.mode(), id, before.version()))
-                .update();
+        try {
+            db.sql("""
+                    update kitchen_printer set station_id = ?, name = ?, host = ?, port = ?, width = ?, mode = ?,
+                        version = version + 1 where id = ? and version = ?""")
+                    .params(Arrays.asList(p.stationId(), p.name(), p.host(), p.port(), p.width(), p.mode(), id, before.version()))
+                    .update();
+        } catch (DuplicateKeyException e) {
+            throw AdminDenied.conflict(); // another printer at this store has the name
+        }
         PrinterView after = ownPrinter(location, id);
         audit.record(new AuditLog.Entry(admin.merchantId(), location, AuditLog.Actor.user(admin.userId()), null,
                 "KITCHEN_PRINTER_CHANGED", "kitchen_printer", id, before, after));

@@ -625,7 +625,7 @@ owns prep time: a value set straight in a store's database row is replaced on th
 `GET/PUT /admin/locations/{id}/kitchen` (LOCATION_EDIT, If-Match; station list replaces all overrides; a changed quote
 reaches screens through the K9 publisher within 5 s, no extra publish on save); printers CRUD (LOCATION_EDIT,
 LAN-only hosts, width 32/42/48); `GET /admin/locations/{id}/kitchen/speed` (REPORTS_SALES, the user's choice;
-range ≤ 92 days). Audit known, not fixed: no cap on printers per store and no unique name (low).
+range ≤ 92 days). Printers: names unique per store ignoring case (409), at most 20 per store (422; the store row is locked while counting).
 
 Open questions: 3) K11d — answered 2026-12-01: reuse `REPORTS_SALES`, no new permission. 4) K7b — should `FALLBACK` also print when the whole hub loses the cloud but screens are fine? Draft: no;
 screens on the LAN are the source of truth.

@@ -20,4 +20,5 @@ create table kitchen_printer (
     mode         text not null check (mode in ('ALWAYS', 'FALLBACK', 'OFF')),
     version      bigint not null default 0
 );
-create index kitchen_printer_location on kitchen_printer (location_id);
+-- One name per store, ignoring case, so cooks and the POS banner can tell printers apart. The API caps a store at 20.
+create unique index kitchen_printer_name on kitchen_printer (location_id, lower(name));

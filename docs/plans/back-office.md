@@ -890,7 +890,7 @@ Why: no discount table exists, so a server cannot take 20% off for a regular or 
   - tip suggestions on the POS should stay on the pre-discount subtotal (Android follow-up);
   - the Android screens for discounts and comps, and the reports (B14, B15).
 
-## 19. B13 voids with reason and approver (DRAFT, waiting for the owner's approval)
+## 19. B13 voids with reason and approver (approved 2026-12-01 with the drafted defaults, relayed by Session Manager: voids before payment only, approval once sent, "was it made?" decides restock, free-text reason, no un-void, unsent voids offline)
 
 Why: today an order is placed and committed whole, and nothing can take a line back off it. A server who rings the wrong steak, or a guest who leaves before the food comes, leaves a bill that is wrong and stock that is short. B14 also needs voids to report net sales (gross − discounts − comps − voids [S4]). Toast and Square both void lines with a reason and gate it by permission [T8]; Toast cannot show who approved [T14]. B13 records the person, the approver, the reason and whether the food was made.
 

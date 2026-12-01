@@ -27,14 +27,31 @@ class RawPrinter(private val sockets: PrinterSockets, private val sleep: (Long) 
         var last: IOException? = null
         for (attempt in 0..RETRIES) {
             if (attempt > 0) sleep(BACKOFF_MS)
-            try {
-                sockets.connect(host, port, CONNECT_TIMEOUT_MS).use { it.write(bytes) }
-                return
+            val connection = try {
+                sockets.connect(host, port, CONNECT_TIMEOUT_MS)
             } catch (e: IOException) {
                 last = e
+                continue
             }
+            try {
+                connection.write(bytes)
+            } catch (e: IOException) {
+                closeQuietly(connection)
+                last = e
+                continue
+            }
+            closeQuietly(connection) // the ticket is out: a failed close must not print it again
+            return
         }
         throw PrinterOffline(printer, last)
+    }
+
+    private fun closeQuietly(c: PrinterConnection) {
+        try {
+            c.close()
+        } catch (_: IOException) {
+            // nothing more to do with this socket
+        }
     }
 
     companion object {
@@ -48,19 +65,26 @@ class RawPrinter(private val sockets: PrinterSockets, private val sleep: (Long) 
 object LanAddress {
     fun isLocal(host: String): Boolean = if (':' in host) ipv6(host.lowercase()) else ipv4(host)
 
+    /** Four ASCII decimal parts, 0..255, no leading zeros (some resolvers read "010" as octal). */
     private fun ipv4(host: String): Boolean {
         val parts = host.split('.')
-        if (parts.size != 4 || parts.any { it.isEmpty() || it.length > 3 || !it.all(Char::isDigit) }) return false
+        if (parts.size != 4) return false
+        for (p in parts) {
+            if (p.isEmpty() || p.length > 3 || !p.all { it in '0'..'9' } || (p.length > 1 && p[0] == '0')) return false
+        }
         val b = parts.map { it.toInt() }
         if (b.any { it > 255 }) return false
         return b[0] == 10 || (b[0] == 172 && b[1] in 16..31) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254)
     }
 
+    /** Eight groups of 1-4 hex digits, or fewer with a single "::". */
     private fun ipv6(host: String): Boolean {
-        if (!host.all { it == ':' || it in '0'..'9' || it in 'a'..'f' }) return false
-        val first = host.substringBefore(':')
-        if (first.isEmpty() || first.length > 4) return false
-        val v = first.toInt(16)
+        val halves = host.split("::")
+        if (halves.size > 2) return false
+        val groups = halves.flatMap { if (it.isEmpty()) emptyList() else it.split(':') }
+        if (groups.any { g -> g.isEmpty() || g.length > 4 || !g.all { it in '0'..'9' || it in 'a'..'f' } }) return false
+        if (if (halves.size == 1) groups.size != 8 else groups.size > 7) return false
+        val v = if (halves[0].isEmpty()) 0 else groups[0].toInt(16)
         return (v and 0xfe00) == 0xfc00 || (v and 0xffc0) == 0xfe80
     }
 }

@@ -89,6 +89,29 @@ class RawPrinterTest {
     }
 
     @Test
+    fun `a close that fails after a good write does not print the ticket twice`() {
+        var connects = 0
+        val sockets = PrinterSockets { _, _, _ ->
+            connects++
+            object : PrinterConnection {
+                override fun write(bytes: ByteArray) {}
+                override fun close() = throw IOException("reset on close")
+            }
+        }
+        RawPrinter(sockets, sleeps::add).send("Grill", "10.0.0.7", 9100, bytes)
+        assertEquals(1, connects)
+    }
+
+    @Test
+    fun `only plain ASCII digits without leading zeros count as an address`() {
+        for (host in listOf("１０.0.0.1", "010.0.0.1", "10.00.0.1", "192.168.01.5", "fc00:::")) {
+            assertFalse(host, LanAddress.isLocal(host))
+        }
+        assertTrue(LanAddress.isLocal("10.0.0.0"))
+        assertTrue(LanAddress.isLocal("fd12:3456::1"))
+    }
+
+    @Test
     fun `local network addresses`() {
         for (host in listOf("10.0.0.5", "172.16.0.1", "172.31.255.255", "192.168.1.50", "169.254.1.1", "fe80::1", "FD00::5")) {
             assertTrue(host, LanAddress.isLocal(host))

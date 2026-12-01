@@ -95,6 +95,25 @@ class PrintJobsTest {
     }
 
     @Test
+    fun `a print that failed is released and comes back on the next tick`() {
+        val ledger = InMemoryPrintLedger()
+        val first = PrintJobs.pending(PrintMode.ALWAYS, listOf(t0), t0, listOf(task("a")), ledger).single()
+        PrintJobs.release(first, ledger) // printer offline
+        val again = PrintJobs.pending(PrintMode.ALWAYS, listOf(t0), t0 + 1_000, listOf(task("a")), ledger)
+        assertEquals(listOf("a"), ids(again))
+        assertFalse(again.single().recall)
+    }
+
+    @Test
+    fun `a failed recall reprint is still a recall when it comes back`() {
+        val ledger = InMemoryPrintLedger()
+        PrintJobs.pending(PrintMode.ALWAYS, listOf(t0), t0, listOf(task("a", version = 1)), ledger)
+        val recall = PrintJobs.pending(PrintMode.ALWAYS, listOf(t0), t0, listOf(task("a", version = 2)), ledger).single()
+        PrintJobs.release(recall, ledger)
+        assertTrue(PrintJobs.pending(PrintMode.ALWAYS, listOf(t0), t0 + 1_000, listOf(task("a", version = 2)), ledger).single().recall)
+    }
+
+    @Test
     fun `an older version arriving late never reprints`() {
         val ledger = InMemoryPrintLedger()
         PrintJobs.pending(PrintMode.ALWAYS, listOf(t0), t0, listOf(task("a", version = 4)), ledger)

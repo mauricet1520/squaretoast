@@ -610,8 +610,24 @@ each a thin slice under admin auth, none on device tokens:
 Migrations: V38 printers, V39 capacity version + catalog prep. Back-office screens are the back-office session's job;
 hand-over note goes to the shared folder when K11 starts.
 
-Open questions: 3) K11d — reuse `REPORTS_SALES` or add `REPORTS_KITCHEN` (needs a constraint change on their
-table)? 4) K7b — should `FALLBACK` also print when the whole hub loses the cloud but screens are fine? Draft: no;
+**K7b pure parts built 2026-12-01** (Session Manager's go-ahead; local only, on this branch). `kitchen/PrintJobs.kt`
+(mode, FALLBACK gap back-print, ledger claim and `release` after a failed print), `kitchen/RawPrinter.kt` (TCP 9100,
+3 s connect, 2 retries, a failed close after a good write is not a resend, literal private addresses only: ASCII digits,
+no leading zeros, a real IPv6 parse), `RECALL` header in `EscPos`. `PrintTask.version` is the print version (1 + recall
+count), not the task's row version, so starting to cook never reprints; the hub wiring (after K2b) must pass that.
+Not built until K2b: Room ledger (v7), the print queue in `HubForegroundService`, the POS "printer offline" banner,
+syncing `kitchen_printer` rows down to the hub.
+
+**K11 built 2026-12-01 on local branch `claude/kds-k11`** = slice-15/admin-auth + this branch merged, not pushed
+(that branch is untouched). V38 (`catalog_item.prep_s`, `kitchen_capacity.version`, `kitchen_printer`).
+`PUT /admin/catalog/items/{id}/prep-time` (MENU_EDIT, If-Match; null = start now; publish copies it, so the catalog
+owns prep time: a value set straight in a store's database row is replaced on the next publish of that item);
+`GET/PUT /admin/locations/{id}/kitchen` (LOCATION_EDIT, If-Match; station list replaces all overrides; a changed quote
+reaches screens through the K9 publisher within 5 s, no extra publish on save); printers CRUD (LOCATION_EDIT,
+LAN-only hosts, width 32/42/48); `GET /admin/locations/{id}/kitchen/speed` (REPORTS_SALES, the user's choice;
+range ≤ 92 days). Audit known, not fixed: no cap on printers per store and no unique name (low).
+
+Open questions: 3) K11d — answered 2026-12-01: reuse `REPORTS_SALES`, no new permission. 4) K7b — should `FALLBACK` also print when the whole hub loses the cloud but screens are fine? Draft: no;
 screens on the LAN are the source of truth.
 
 ### 10.6 (continued) K5 test lists and audit notes

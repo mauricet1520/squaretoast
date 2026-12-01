@@ -237,10 +237,10 @@ class TipPoolIT {
         tp.tip(east, DAY + "T12:00", 400);
         assertThat(tp.close(owner, east, DAY, policy).statusCode()).as("nobody worked").isEqualTo(409);
         work(pat, server, DAY + "T10:00", DAY + "T14:00");
-        HttpResponse<String> open = t.add(owner, sam, server, east, ny(DAY + "T20:00"), null, "forgot to clock out");
-        assertThat(open.statusCode()).as(open.body()).isEqualTo(201);
+        // a forgotten clock-out: managers cannot add open entries (B10), so the POS left this one open
+        UUID openId = t.added(owner, sam, server, east, DAY + "T20:00", DAY + "T21:00");
+        a.db.sql("update time_entry set clock_out = null where id = ?").params(openId).update();
         assertThat(tp.close(owner, east, DAY, policy).statusCode()).as("open entry").isEqualTo(409);
-        UUID openId = UUID.fromString(json(open).get("id").asString());
         assertThat(t.patch(owner, openId, StaffApi.obj().put("clockOut", ny(DAY + "T23:00").toString()).put("reason", "closed"))
                 .statusCode()).isEqualTo(200);
         a.db.sql("update time_entry set needs_review = true, review_reason = 'test' where id = ?").params(openId).update();

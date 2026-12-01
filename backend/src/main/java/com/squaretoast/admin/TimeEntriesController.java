@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import com.squaretoast.admin.PaidTime.Brk;
 import org.jspecify.annotations.Nullable;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
@@ -48,8 +49,6 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 class TimeEntriesController {
 
-    private static final Duration SHORT_BREAK = Duration.ofMinutes(20);
-    private static final Duration MEAL_BREAK = Duration.ofMinutes(30);
     private static final Duration LONG_OPEN = Duration.ofHours(16);
     private static final Duration FUTURE_SLACK = Duration.ofMinutes(2);
 
@@ -84,21 +83,6 @@ class TimeEntriesController {
                        UUID locationId, Instant clockIn, @Nullable Instant clockOut, String source, boolean needsReview,
                        @Nullable String reviewReason, boolean voided, long wageCents, String currency, boolean tipped,
                        long minWageCents, boolean exempt, long version) {}
-
-    private record Brk(UUID entryId, Instant startedAt, @Nullable Instant endedAt, boolean declaredUnpaid) {
-
-        boolean unpaid() {
-            return endedAt != null && declaredUnpaid && Duration.between(startedAt, endedAt).compareTo(MEAL_BREAK) >= 0;
-        }
-
-        boolean doubtful() {
-            if (endedAt == null) {
-                return false;
-            }
-            Duration d = Duration.between(startedAt, endedAt);
-            return d.compareTo(SHORT_BREAK) > 0 && d.compareTo(MEAL_BREAK) < 0;
-        }
-    }
 
     private static final String ROW = """
             select t.id, t.employee_id, e.display_name, t.employee_job_id, a.job_id, j.name as job_name, t.location_id,
@@ -171,7 +155,7 @@ class TimeEntriesController {
         Instant end = date(to).plusDays(1).atStartOfDay(zone).toInstant();
         List<Row> rows = db.sql(ROW + " where t.location_id = ? and t.clock_in >= ? and t.clock_in < ? order by t.clock_in, t.id")
                 .params(location, Timestamp.from(start), Timestamp.from(end)).query((rs, n) -> row(rs)).list();
-        Map<UUID, List<Brk>> breaks = breaksOf(rows.stream().map(Row::id).toList());
+        Map<UUID, List<Brk>> breaks = PaidTime.breaksOf(db, rows.stream().map(Row::id).toList());
         boolean wages = held.contains(Permission.WAGE_EDIT);
         Instant now = now();
         List<EntryView> out = new ArrayList<>();
@@ -193,7 +177,7 @@ class TimeEntriesController {
                 continue;
             }
             Instant until = r.clockOut() == null ? now : r.clockOut();
-            long worked = Math.max(0, paidSeconds(r.clockIn(), until, bs));
+            long worked = Math.max(0, PaidTime.paidSeconds(r.clockIn(), until, bs));
             out.add(new EntryView(r.id(), r.employeeId(), r.displayName(), r.jobId(), r.jobName(), r.locationId(), r.clockIn(),
                     r.clockOut(), r.source(), review, reason, r.voided(), wages ? r.wageCents() : null, worked,
                     bs.stream().map(b -> new BreakView(b.startedAt(), b.endedAt(), !b.unpaid())).toList(), r.version()));
@@ -416,7 +400,7 @@ class TimeEntriesController {
         if (rows.stream().anyMatch(r -> r.clockOut() == null)) {
             throw AdminDenied.conflict(); // someone is still clocked in this week: close the entry first
         }
-        Map<UUID, List<Brk>> breaks = breaksOf(rows.stream().map(Row::id).toList());
+        Map<UUID, List<Brk>> breaks = PaidTime.breaksOf(db, rows.stream().map(Row::id).toList());
         Map<UUID, List<Row>> byPerson = new LinkedHashMap<>();
         rows.forEach(r -> byPerson.computeIfAbsent(r.employeeId(), k -> new ArrayList<>()).add(r));
         List<PersonWeek> people = new ArrayList<>();
@@ -428,7 +412,7 @@ class TimeEntriesController {
                 Instant from = r.clockIn().isAfter(start) ? r.clockIn() : start;
                 Instant out = r.clockOut();
                 Instant until = out == null || out.isAfter(end) ? end : out;
-                long secs = Math.max(0, paidSeconds(from, until, breaks.getOrDefault(r.id(), List.of())));
+                long secs = Math.max(0, PaidTime.paidSeconds(from, until, breaks.getOrDefault(r.id(), List.of())));
                 all += secs;
                 stores.add(r.locationId());
                 if (!r.exempt()) {
@@ -571,40 +555,6 @@ class TimeEntriesController {
 
     private Row rowOf(AdminPrincipal admin, UUID id) {
         return db.sql(ROW + " where t.id = ? and e.merchant_id = ?").params(id, admin.merchantId()).query((rs, n) -> row(rs)).single();
-    }
-
-    private Map<UUID, List<Brk>> breaksOf(List<UUID> entries) {
-        Map<UUID, List<Brk>> out = new HashMap<>();
-        if (entries.isEmpty()) {
-            return out;
-        }
-        db.sql("select time_entry_id, started_at, ended_at, declared_unpaid from time_break where time_entry_id = any(?::uuid[])"
-                        + " order by started_at")
-                .params((Object) entries.stream().map(UUID::toString).toArray(String[]::new))
-                .query((rs, n) -> {
-                    Timestamp end = rs.getTimestamp(3);
-                    return new Brk(rs.getObject(1, UUID.class), rs.getTimestamp(2).toInstant(), end == null ? null : end.toInstant(),
-                            rs.getBoolean(4));
-                })
-                .list().forEach(b -> out.computeIfAbsent(b.entryId(), k -> new ArrayList<>()).add(b));
-        return out;
-    }
-
-    /** Seconds from {@code from} to {@code until}, less the unpaid breaks inside that span. */
-    private static long paidSeconds(Instant from, Instant until, List<Brk> breaks) {
-        long secs = Duration.between(from, until).toSeconds();
-        for (Brk b : breaks) {
-            Instant end = b.endedAt();
-            if (end == null || !b.unpaid()) {
-                continue;
-            }
-            Instant s = b.startedAt().isAfter(from) ? b.startedAt() : from;
-            Instant e = end.isBefore(until) ? end : until;
-            if (e.isAfter(s)) {
-                secs -= Duration.between(s, e).toSeconds();
-            }
-        }
-        return secs;
     }
 
     private static Map<String, Object> fields(Row r) {

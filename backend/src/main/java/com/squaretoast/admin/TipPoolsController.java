@@ -1,16 +1,33 @@
 package com.squaretoast.admin;
 
+import com.squaretoast.admin.PaidTime.Brk;
+import com.squaretoast.domain.labor.TipDistributor;
+import com.squaretoast.domain.labor.TipShare;
+import com.squaretoast.domain.money.CurrencyCode;
+import com.squaretoast.domain.money.Money;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -18,12 +35,18 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Slice B11: a store's tip-pool rule.
+ * Slice B11: a store's tip-pool rule, and closing its tips for a business day.
  * <ul>
- *   <li>Changing it needs TIPS_MANAGE at the store; reading it needs TIPS_MANAGE or REPORTS_LABOR. A store the caller
+ *   <li>Changing the rule needs TIPS_MANAGE at the store; reading needs TIPS_MANAGE or REPORTS_LABOR. A store the caller
  *       has no grant over is 404.</li>
  *   <li>FLSA: a manager or supervisor job never receives. At a tip-credit store only tipped, front-of-house jobs may.</li>
- *   <li>A change is a new row, never an edit, so a closed pool keeps pointing at the rule it used. Audited.</li>
+ *   <li>A rule change is a new row, never an edit, so a closed pool keeps pointing at the rule it used. Audited.</li>
+ *   <li>A day runs from local midnight to midnight at the store. Its tips are those on succeeded payments whose order was
+ *       sold that day (guest orders: opened that day), not yet in a pool. Its hours are the paid seconds (B10 break rules)
+ *       worked that day on the receiving jobs, clipped at midnight. A person barred by FLSA that day is skipped, with the
+ *       reason.</li>
+ *   <li>Preview and close run the same code. Close needs TIPS_MANAGE, the rule in force, a day that has ended and has no
+ *       open or doubtful time, and locks the store's day so two closes never interleave. A closed pool never changes.</li>
  * </ul>
  */
 @RestController
@@ -39,7 +62,29 @@ class TipPoolsController {
 
     record PolicyView(UUID id, UUID locationId, String basis, List<JobView> jobs) {}
 
+    record Close(@Nullable UUID locationId, @Nullable String date, @Nullable UUID policyId) {}
+
+    record MemberView(UUID employeeId, String displayName, long seconds, long weight, long shareCents) {}
+
+    record SkipView(UUID employeeId, String displayName, String reason) {}
+
+    record PoolView(@Nullable UUID poolId, @Nullable Integer seq, UUID locationId, LocalDate date, UUID policyId, String basis,
+                    String currency, long tipsCents, List<MemberView> members, List<SkipView> skipped, List<String> warnings) {}
+
     private record JobFacts(UUID merchantId, boolean tipped, boolean manager, boolean supervisor, boolean boh) {}
+
+    private record Store(ZoneId zone, String currency, boolean tipCredit) {}
+
+    private record Tip(UUID paymentId, long cents, String currency) {}
+
+    private record Entry(UUID id, UUID employeeId, String displayName, UUID jobId, Instant in, @Nullable Instant out,
+                         boolean needsReview) {}
+
+    private record Person(boolean owner, boolean boss, boolean boh, String jobs) {}
+
+    /** One day's pool as it would close now, and what blocks closing it. */
+    private record Computed(PoolView view, List<Tip> tips, Map<UUID, Person> people, Instant start, Instant end,
+                            List<String> blockers) {}
 
     private final JdbcClient db;
     private final AdminAccess access;
@@ -51,12 +96,11 @@ class TipPoolsController {
         this.audit = audit;
     }
 
+    // ------------------------------------------------------------------------------------------------ policy
+
     @GetMapping(path = "/admin/tip-policy", version = "1")
     PolicyView policy(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin, @RequestParam UUID location) {
-        Set<Permission> held = access.atVisibleStore(admin, location);
-        if (!held.contains(Permission.TIPS_MANAGE) && !held.contains(Permission.REPORTS_LABOR)) {
-            throw AdminDenied.forbidden();
-        }
+        requireReader(admin, location);
         UUID id = currentPolicy(location);
         if (id == null) {
             throw AdminDenied.notFound();
@@ -101,12 +145,280 @@ class TipPoolsController {
                 .params(id, location, basis, admin.userId()).update();
         for (PolicyJob j : jobs) {
             db.sql("insert into tip_policy_job(policy_id, job_id, points) values (?, ?, ?)")
-                    .params(java.util.Arrays.asList(id, j.jobId(), j.points())).update();
+                    .params(Arrays.asList(id, j.jobId(), j.points())).update();
         }
         PolicyView after = view(id);
         audit.record(new AuditLog.Entry(admin.merchantId(), location, AuditLog.Actor.user(admin.userId()), null,
                 "TIP_POLICY_CHANGED", "tip_policy", id, before == null ? null : fields(view(before)), fields(after)));
         return ResponseEntity.ok(after);
+    }
+
+    // ------------------------------------------------------------------------------------------------ pools
+
+    @GetMapping(path = "/admin/tip-pools/preview", version = "1")
+    @Transactional(readOnly = true)
+    PoolView preview(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin, @RequestParam UUID location,
+                     @RequestParam String date) {
+        requireReader(admin, location);
+        LocalDate day = date(date);
+        UUID policy = currentPolicy(location);
+        if (policy == null) {
+            throw AdminDenied.conflict();
+        }
+        return compute(location, day, policy).view();
+    }
+
+    @PostMapping(path = "/admin/tip-pools/close", version = "1")
+    @Transactional
+    ResponseEntity<PoolView> close(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin, @RequestBody Close body) {
+        UUID location = body.locationId();
+        UUID policy = body.policyId();
+        if (location == null || policy == null) {
+            throw AdminDenied.unprocessable();
+        }
+        if (!access.atVisibleStore(admin, location).contains(Permission.TIPS_MANAGE)) {
+            throw AdminDenied.forbidden();
+        }
+        LocalDate day = date(body.date());
+        // the store's day, locked: a second close (and from B11c a time edit or a late tip) waits for this one
+        db.sql("insert into tip_pool_day(location_id, business_date) values (?, ?) on conflict do nothing").params(location, day)
+                .update();
+        db.sql("select location_id from tip_pool_day where location_id = ? and business_date = ? for update").params(location, day)
+                .query(UUID.class).single();
+        if (!policy.equals(currentPolicy(location))
+                || db.sql("select count(*) from tip_pool where location_id = ? and business_date = ?").params(location, day)
+                        .query(Long.class).single() > 0) {
+            throw AdminDenied.conflict();
+        }
+        Computed c = compute(location, day, policy);
+        PoolView v = c.view();
+        if (!c.blockers().isEmpty() || v.members().isEmpty() || v.tipsCents() == 0) {
+            throw AdminDenied.conflict();
+        }
+        UUID poolId = UUID.randomUUID();
+        int seq = 1;
+        db.sql("""
+                insert into tip_pool(id, location_id, period_start, period_end, distribution_basis, merchant_id, policy_id,
+                                     business_date, seq, tips_cents, currency)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+                .params(poolId, location, Timestamp.from(c.start()), Timestamp.from(c.end()), v.basis(), admin.merchantId(), policy,
+                        day, seq, v.tipsCents(), v.currency())
+                .update();
+        for (MemberView m : v.members()) {
+            Person p = c.people().get(m.employeeId());
+            db.sql("""
+                    insert into tip_pool_member(pool_id, employee_id, role_snapshot, is_manager_snapshot, is_supervisor_snapshot,
+                      owner_equity_bps_snapshot, owner_active_mgmt_snapshot, boh_snapshot, hours_x100, seconds, weight, share_cents)
+                    select ?, e.id, ?, false, false, e.owner_equity_bps, e.owner_active_mgmt, ?, ?, ?, ?, ?
+                    from employee e where e.id = ?""")
+                    .params(poolId, p == null ? "" : p.jobs(), p != null && p.boh(), Math.toIntExact(m.seconds() / 36), m.seconds(),
+                            m.weight(), m.shareCents(), m.employeeId())
+                    .update();
+        }
+        for (Tip t : c.tips()) {
+            db.sql("insert into tip_pool_payment(pool_id, payment_id, tip_cents) values (?, ?, ?)")
+                    .params(poolId, t.paymentId(), t.cents()).update();
+        }
+        db.sql("update tip_pool set closed_at = now(), closed_by = ? where id = ?").params(admin.userId(), poolId).update();
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("date", day.toString());
+        after.put("seq", seq);
+        after.put("tipsCents", v.tipsCents());
+        after.put("currency", v.currency());
+        after.put("shares", v.members().stream()
+                .map(m -> Map.of("employeeId", m.employeeId().toString(), "shareCents", m.shareCents())).toList());
+        audit.record(new AuditLog.Entry(admin.merchantId(), location, AuditLog.Actor.user(admin.userId()), null, "TIP_POOL_CLOSED",
+                "tip_pool", poolId, null, after));
+        return ResponseEntity.status(HttpStatus.CREATED).body(new PoolView(poolId, seq, location, day, policy, v.basis(),
+                v.currency(), v.tipsCents(), v.members(), v.skipped(), v.warnings()));
+    }
+
+    @GetMapping(path = "/admin/tip-pools", version = "1")
+    @Transactional(readOnly = true)
+    List<PoolView> pools(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin, @RequestParam UUID location,
+                         @RequestParam String from, @RequestParam String to) {
+        requireReader(admin, location);
+        record Head(UUID id, int seq, LocalDate date, UUID policy, String basis, String currency, long tips) {}
+        List<Head> heads = db.sql("""
+                select id, seq, business_date, policy_id, distribution_basis, currency, tips_cents from tip_pool
+                where location_id = ? and business_date between ? and ? and closed_at is not null
+                order by business_date, seq""")
+                .params(location, date(from), date(to))
+                .query((rs, n) -> new Head(rs.getObject(1, UUID.class), rs.getInt(2), rs.getObject(3, LocalDate.class),
+                        rs.getObject(4, UUID.class), rs.getString(5), rs.getString(6), rs.getLong(7)))
+                .list();
+        List<PoolView> out = new ArrayList<>();
+        for (Head h : heads) {
+            List<MemberView> members = db.sql("""
+                    select m.employee_id, e.display_name, m.seconds, m.weight, m.share_cents from tip_pool_member m
+                    join employee e on e.id = m.employee_id where m.pool_id = ? order by e.display_name, m.employee_id""")
+                    .params(h.id())
+                    .query((rs, n) -> new MemberView(rs.getObject(1, UUID.class), rs.getString(2), rs.getLong(3), rs.getLong(4),
+                            rs.getLong(5)))
+                    .list();
+            out.add(new PoolView(h.id(), h.seq(), location, h.date(), h.policy(), h.basis(), h.currency(), h.tips(), members,
+                    List.of(), List.of()));
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------------------------------------ the day's pool
+
+    private Computed compute(UUID location, LocalDate day, UUID policy) {
+        Store store = db.sql("select timezone, currency, uses_tip_credit from location where id = ?").params(location)
+                .query((rs, n) -> new Store(ZoneId.of(rs.getString(1)), rs.getString(2), rs.getBoolean(3))).single();
+        Instant start = day.atStartOfDay(store.zone()).toInstant();
+        Instant end = day.plusDays(1).atStartOfDay(store.zone()).toInstant();
+        Instant now = now();
+
+        // the rule must still hold today: the store may have started taking a tip credit since it was set
+        String basis = db.sql("select basis from tip_policy where id = ?").params(policy).query(String.class).single();
+        Map<UUID, Integer> points = new HashMap<>();
+        record PolicyRow(UUID job, int points, boolean tipped, boolean boss, boolean boh) {}
+        List<PolicyRow> rows = db.sql("""
+                select p.job_id, p.points, j.tipped, j.is_manager or j.is_supervisor, j.boh from tip_policy_job p
+                join job j on j.id = p.job_id where p.policy_id = ?""").params(policy)
+                .query((rs, n) -> new PolicyRow(rs.getObject(1, UUID.class), rs.getInt(2), rs.getBoolean(3), rs.getBoolean(4),
+                        rs.getBoolean(5)))
+                .list();
+        for (PolicyRow r : rows) {
+            if (r.boss() || (store.tipCredit() && (r.boh() || !r.tipped()))) {
+                throw AdminDenied.conflict();
+            }
+            points.put(r.job(), basis.equals("POINTS") ? r.points() : 1);
+        }
+
+        List<Tip> tips = db.sql("""
+                select p.id, p.tip_cents, p.currency from payment p
+                join guest_check g on g.id = coalesce(p.check_id, p.claim_check_id)
+                join orders o on o.id = g.order_id join location l on l.id = o.location_id
+                where o.location_id = ? and p.status = 'SUCCEEDED' and p.tip_cents > 0
+                  and coalesce(o.sold_on, cast(o.opened_at at time zone l.timezone as date)) = ?
+                  and not exists (select 1 from tip_pool_payment t where t.payment_id = p.id)
+                order by p.id""")
+                .params(location, day)
+                .query((rs, n) -> new Tip(rs.getObject(1, UUID.class), rs.getLong(2), rs.getString(3))).list();
+        long tipsCents = 0;
+        for (Tip t : tips) {
+            if (!t.currency().equals(store.currency())) {
+                throw AdminDenied.conflict();
+            }
+            tipsCents = Math.addExact(tipsCents, t.cents());
+        }
+
+        List<Entry> entries = db.sql("""
+                select t.id, t.employee_id, e.display_name, a.job_id, t.clock_in, t.clock_out, t.needs_review
+                from time_entry t join employee e on e.id = t.employee_id join employee_job a on a.id = t.employee_job_id
+                where t.location_id = ? and t.voided_at is null and t.clock_in < ? and coalesce(t.clock_out, 'infinity') > ?
+                order by t.clock_in, t.id""")
+                .params(location, Timestamp.from(end), Timestamp.from(start))
+                .query((rs, n) -> {
+                    Timestamp out = rs.getTimestamp(6);
+                    return new Entry(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3),
+                            rs.getObject(4, UUID.class), rs.getTimestamp(5).toInstant(), out == null ? null : out.toInstant(),
+                            rs.getBoolean(7));
+                })
+                .list();
+        Map<UUID, List<Brk>> breaks = PaidTime.breaksOf(db, entries.stream().map(Entry::id).toList());
+
+        List<String> blockers = new ArrayList<>();
+        if (now.isBefore(end)) {
+            blockers.add("the day has not ended");
+        }
+        Map<UUID, long[]> secondsAndWeight = new TreeMap<>(Comparator.comparing(UUID::toString));
+        Map<UUID, String> names = new HashMap<>();
+        for (Entry e : entries) {
+            List<Brk> bs = breaks.getOrDefault(e.id(), List.of());
+            Instant clockOut = e.out();
+            if (clockOut == null) {
+                blockers.add(e.displayName() + " is still clocked in");
+            } else if (e.needsReview() || bs.stream().anyMatch(Brk::doubtful)) {
+                blockers.add(e.displayName() + " has time that needs review");
+            }
+            Integer pts = points.get(e.jobId());
+            if (pts == null) {
+                continue;
+            }
+            Instant out = clockOut == null ? now : clockOut;
+            Instant from = e.in().isAfter(start) ? e.in() : start;
+            Instant until = out.isBefore(end) ? out : end;
+            if (!until.isAfter(from)) {
+                continue;
+            }
+            long secs = Math.max(0, PaidTime.paidSeconds(from, until, bs));
+            long[] sw = secondsAndWeight.computeIfAbsent(e.employeeId(), k -> new long[2]);
+            sw[0] = Math.addExact(sw[0], secs);
+            sw[1] = Math.addExact(sw[1], Math.multiplyExact(secs, pts.longValue()));
+            names.put(e.employeeId(), e.displayName());
+        }
+
+        Map<UUID, Person> people = people(location, secondsAndWeight.keySet(), start, end);
+        List<SkipView> skipped = new ArrayList<>();
+        List<TipShare> shares = new ArrayList<>();
+        Map<UUID, long[]> kept = new LinkedHashMap<>();
+        for (Map.Entry<UUID, long[]> sw : secondsAndWeight.entrySet()) {
+            UUID id = sw.getKey();
+            Person p = people.get(id);
+            String name = names.getOrDefault(id, "");
+            if (p == null) {
+                continue;
+            }
+            if (p.owner()) {
+                skipped.add(new SkipView(id, name, "owner of 20% or more in active management"));
+            } else if (p.boss()) {
+                skipped.add(new SkipView(id, name, "holds a manager or supervisor job at this store"));
+            } else if (p.boh() && store.tipCredit()) {
+                skipped.add(new SkipView(id, name, "back-of-house job at a tip-credit store"));
+            } else if (sw.getValue()[1] > 0) {
+                kept.put(id, sw.getValue());
+                shares.add(new TipShare(id, sw.getValue()[1]));
+            }
+        }
+        Map<UUID, Money> split = shares.isEmpty() || tipsCents == 0 ? Map.of()
+                : TipDistributor.distribute(Money.ofCents(tipsCents, CurrencyCode.of(store.currency())), shares);
+        List<MemberView> members = new ArrayList<>();
+        kept.forEach((id, sw) -> {
+            Money share = split.get(id);
+            members.add(new MemberView(id, names.getOrDefault(id, ""), sw[0], sw[1], share == null ? 0 : share.cents()));
+        });
+        members.sort(Comparator.comparing(MemberView::displayName).thenComparing(m -> m.employeeId().toString()));
+        skipped.sort(Comparator.comparing(SkipView::displayName).thenComparing(k -> k.employeeId().toString()));
+        PoolView view = new PoolView(null, null, location, day, policy, basis, store.currency(), tipsCents, members, skipped,
+                List.copyOf(blockers));
+        return new Computed(view, tips, people, start, end, blockers);
+    }
+
+    /** FLSA facts per person for the day: jobs held at the store then (or with time worked there then), and owner status. */
+    private Map<UUID, Person> people(UUID location, Set<UUID> ids, Instant start, Instant end) {
+        Map<UUID, Person> out = new HashMap<>();
+        if (ids.isEmpty()) {
+            return out;
+        }
+        db.sql("""
+                select e.id, e.owner_equity_bps >= 2000 and e.owner_active_mgmt, bool_or(j.is_manager or j.is_supervisor),
+                       bool_or(j.boh), string_agg(j.name, ', ' order by j.name)
+                from employee e join employee_job a on a.employee_id = e.id and a.location_id = ? join job j on j.id = a.job_id
+                where e.id = any(?::uuid[])
+                  and ((a.started_at < ? and (a.ended_at is null or a.ended_at > ?))
+                       or exists (select 1 from time_entry t where t.employee_job_id = a.id and t.voided_at is null
+                                  and t.clock_in < ? and coalesce(t.clock_out, 'infinity') > ?))
+                group by e.id, e.owner_equity_bps, e.owner_active_mgmt""")
+                .params(location, ids.stream().map(UUID::toString).toArray(String[]::new), Timestamp.from(end),
+                        Timestamp.from(start), Timestamp.from(end), Timestamp.from(start))
+                .query((rs, n) -> new Object[] {rs.getObject(1, UUID.class),
+                        new Person(rs.getBoolean(2), rs.getBoolean(3), rs.getBoolean(4), rs.getString(5))})
+                .list()
+                .forEach(r -> out.put((UUID) r[0], (Person) r[1]));
+        return out;
+    }
+
+    // ------------------------------------------------------------------------------------------------ helpers
+
+    private void requireReader(AdminPrincipal admin, UUID location) {
+        Set<Permission> held = access.atVisibleStore(admin, location);
+        if (!held.contains(Permission.TIPS_MANAGE) && !held.contains(Permission.REPORTS_LABOR)) {
+            throw AdminDenied.forbidden();
+        }
     }
 
     private @Nullable UUID currentPolicy(UUID location) {
@@ -130,5 +442,20 @@ class TipPoolsController {
         m.put("basis", v.basis());
         m.put("jobs", v.jobs().stream().map(j -> Map.of("jobId", j.jobId().toString(), "points", j.points())).toList());
         return m;
+    }
+
+    private Instant now() {
+        return db.sql("select now()").query(Timestamp.class).single().toInstant();
+    }
+
+    private static LocalDate date(@Nullable String raw) {
+        if (raw == null) {
+            throw AdminDenied.badRequest();
+        }
+        try {
+            return LocalDate.parse(raw);
+        } catch (DateTimeParseException e) {
+            throw AdminDenied.badRequest();
+        }
     }
 }

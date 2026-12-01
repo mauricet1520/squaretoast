@@ -324,4 +324,73 @@ class OrderDiscountIT {
         applied(patToken, o[0], obj().put("discountId", checkPct(200_000).toString()));
         assertThat(bill(o[1]).get("serviceChargeCents").asLong()).isEqualTo(240); // 20% of 1200
     }
+
+    // ------------------------------------------------------------------ B12c offline (device token alone)
+
+    private HttpResponse<String> offline(UUID order, UUID clientId, UUID employee, UUID discount, java.time.Instant appliedAt) {
+        ObjectNode b = obj().put("clientId", clientId.toString()).put("employeeId", employee.toString())
+                .put("discountId", discount.toString()).put("appliedAt", appliedAt.toString());
+        return a.send("POST", "/device/orders/" + order + "/discounts/offline", b.toString(), null, null, pos.token());
+    }
+
+    @Test
+    void plainDiscountAppliesThroughOutbox() {
+        UUID[] o = order();
+        UUID tenPct = checkPct(100_000);
+        java.time.Instant at = java.time.Instant.now().minusSeconds(60);
+        HttpResponse<String> r = offline(o[0], UUID.randomUUID(), pat, tenPct, at);
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(201);
+        UUID id = UUID.fromString(json(r).get("id").asString());
+        assertThat(a.db.sql("select applied_by from order_discount where id = ?").params(id).query(UUID.class).single()).isEqualTo(pat);
+        assertThat(bill(o[1]).get("discountCents").asLong()).isEqualTo(150);
+        assertThat(offline(o[0], UUID.randomUUID(), sam, tenPct, at).statusCode()).as("never signed in on this POS").isEqualTo(409);
+        assertThat(offline(UUID.randomUUID(), UUID.randomUUID(), pat, tenPct, at).statusCode()).as("order not synced yet").isEqualTo(404);
+    }
+
+    @Test
+    void approvalDiscountRefusedOffline() {
+        UUID[] o = order();
+        UUID vip = rule(obj().put("name", "VIP").put("kind", "PCT").put("pctPpm", 200_000).put("appliesTo", "CHECK")
+                .put("needsApproval", true));
+        java.time.Instant at = java.time.Instant.now().minusSeconds(60);
+        assertThat(offline(o[0], UUID.randomUUID(), pat, vip, at).statusCode()).isEqualTo(409);
+        assertThat(a.count("select count(*) from order_discount where order_id = ?", o[0])).isZero();
+    }
+
+    @Test
+    void scheduleJudgedAtClientTime() {
+        ZoneId ny = ZoneId.of("America/New_York");
+        LocalDate yesterday = LocalDate.now(ny).minusDays(1);
+        ObjectNode body = obj().put("name", "Yesterday").put("kind", "PCT").put("pctPpm", 100_000).put("appliesTo", "CHECK");
+        body.putObject("schedule").put("start", "00:00").put("end", "23:59").putArray("days").add(yesterday.getDayOfWeek().name());
+        UUID yesterdayOnly = rule(body);
+        java.time.Instant noon = yesterday.atTime(12, 0).atZone(ny).toInstant();
+        a.db.sql("update staff_session set created_at = ? where employee_id = ?").params(java.sql.Timestamp.from(noon.minusSeconds(1800)), pat)
+                .update(); // Pat was signed in on this POS since yesterday 11:30
+
+        UUID[] today = order();
+        assertThat(offline(today[0], UUID.randomUUID(), pat, yesterdayOnly, noon).statusCode())
+                .as("before the order opened: server time is used").isEqualTo(409);
+
+        UUID[] o = order();
+        a.db.sql("update orders set opened_at = ? where id = ?").params(java.sql.Timestamp.from(noon.minusSeconds(3600)), o[0]).update();
+        assertThat(offline(o[0], UUID.randomUUID(), pat, yesterdayOnly, noon).statusCode()).isEqualTo(201);
+        assertThat(offline(o[0], UUID.randomUUID(), pat, yesterdayOnly, java.time.Instant.now().plusSeconds(3600)).statusCode())
+                .as("a future time is not believed").isEqualTo(409);
+    }
+
+    @Test
+    void replayIsIdempotent() {
+        UUID[] o = order();
+        UUID tenPct = checkPct(100_000);
+        UUID client = UUID.randomUUID();
+        java.time.Instant at = java.time.Instant.now().minusSeconds(60);
+        HttpResponse<String> first = offline(o[0], client, pat, tenPct, at);
+        HttpResponse<String> again = offline(o[0], client, pat, tenPct, at);
+        assertThat(first.statusCode()).isEqualTo(201);
+        assertThat(again.statusCode()).isEqualTo(201);
+        assertThat(json(again).get("id").asString()).isEqualTo(json(first).get("id").asString());
+        assertThat(a.count("select count(*) from order_discount where order_id = ?", o[0])).isEqualTo(1);
+        assertThat(offline(o[0], client, pat, checkPct(200_000), at).statusCode()).as("same id, other content").isEqualTo(409);
+    }
 }

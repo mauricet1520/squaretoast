@@ -828,7 +828,7 @@ Why: B10 gives real hours, and the FLSA pool rules already live in the database 
   - `GET /admin/tip-pools` takes any date range;
   - the database does not refuse an untipped job in a pool at a tip-credit store; the API does.
 
-## 18. B12 discounts and comps (DRAFT, waiting for the owner's approval)
+## 18. B12 discounts and comps (approved 2026-12-01 with the drafted defaults: live when saved, comps need a manager, discounts lower tax, manual only, none after a payment, approval discounts online only)
 
 Why: no discount table exists, so a server cannot take 20% off for a regular or comp a burnt steak, and B14 cannot report net sales (gross − discounts − comps − voids, Square's definition [S4]). Square runs time- and item-scoped discount rules [S6]; Toast gates manager discounts by permission [T8] but cannot show who approved them [T14]. B12 records the applier and the approver on every discount.
 

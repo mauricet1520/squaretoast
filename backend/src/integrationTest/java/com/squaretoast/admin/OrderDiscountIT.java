@@ -325,6 +325,39 @@ class OrderDiscountIT {
         assertThat(bill(o[1]).get("serviceChargeCents").asLong()).isEqualTo(240); // 20% of 1200
     }
 
+    @Test
+    void approverLockLastsFifteenMinutesFromTheFifthWrongPin() {
+        UUID[] o = order();
+        UUID vip = rule(obj().put("name", "VIP").put("kind", "PCT").put("pctPpm", 200_000).put("appliesTo", "CHECK")
+                .put("needsApproval", true));
+        for (int i = 0; i < 4; i++) {
+            a.db.sql("insert into staff_approval_attempt(employee_id, device_id, at, ok) values (?, ?, now() - interval '14 minutes', false)")
+                    .params(gina, pos.id()).update();
+        }
+        ObjectNode body = obj().put("discountId", vip.toString()).put("approverId", gina.toString());
+        assertThat(apply(patToken, o[0], body.deepCopy().put("approverPin", s.unusedPin())).statusCode()).isEqualTo(403);
+        HttpResponse<String> locked = apply(patToken, o[0], body.deepCopy().put("approverPin", ginaPin));
+        assertThat(locked.statusCode()).isEqualTo(429);
+        assertThat(Long.parseLong(locked.headers().firstValue("Retry-After").orElse("0"))).isGreaterThan(14 * 60);
+    }
+
+    @Test
+    void fixedChargeKeptWhenEveryLineIsComped() {
+        UUID[] o = order();
+        a.db.sql("insert into service_charge(id, order_id, kind, amount_cents, taxable) values (?, ?, 'DELIVERY_FEE', 300, false)")
+                .params(UUID.randomUUID(), o[0]).update();
+        UUID comp = rule(obj().put("name", "Comp").put("comp", true).put("appliesTo", "ITEM"));
+        String ginaToken = s.staffToken(pos.token(), ginaPin);
+        for (UUID item : List.of(fries, burger)) {
+            applied(ginaToken, o[0], obj().put("discountId", comp.toString()).put("lineId", line(o[0], item).toString())
+                    .put("reason", "Long wait"));
+        }
+        JsonNode b = bill(o[1]);
+        assertThat(b.get("compCents").asLong()).isEqualTo(1500);
+        assertThat(b.get("serviceChargeCents").asLong()).as("a fixed fee is not comped").isEqualTo(300);
+        assertThat(b.get("dueCents").asLong()).isEqualTo(300);
+    }
+
     // ------------------------------------------------------------------ B12c offline (device token alone)
 
     private HttpResponse<String> offline(UUID order, UUID clientId, UUID employee, UUID discount, java.time.Instant appliedAt) {

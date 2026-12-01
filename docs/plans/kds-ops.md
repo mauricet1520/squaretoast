@@ -566,6 +566,54 @@ fire, K9 capacity, K9/K10 indexes), renumbered locally to sit after slice-15/adm
 Open questions: 1) Start K7a now while K2b waits? (done: yes) 2) For K8, should a cook be able to start a waiting item early (tap
 "Start now")? Toast allows it; the draft says yes, logged as an early start.
 
+### 10.9 K7b and K11 — detailed draft (pending approval, 2026-12-01)
+
+**Checked on slice-15/admin-auth (read only):** its migrations now run to **V25** (B11 tips), still below our V31.
+Admin endpoints there use `AdminAccess` + `Permission` (closed enum, mirrored by a check constraint), `If-Match`
+versions, foreign ids → 404 before 403, and `AuditLog.record`. Catalog publish (B7) copies `catalog_item` into each
+store's `menu_item` by named columns, so a prep time set only on `menu_item` survives publish but is lost to the
+catalog; it belongs on the catalog item and is copied by publish.
+
+**K7b — printer jobs on the hub (starts after K2b lands Room v6).** Pure parts first, I/O last:
+1. `PrintPolicy.decide(mode, stationScreensLastSeen, now, task)` → `PRINT | SKIP` (pure). RED: `ALWAYS` prints a fired
+   task once; `FALLBACK` prints only when every screen of the station is ≥ 10 s silent (2 × 5 s heartbeats), then
+   back-prints tasks fired during the gap and not bumped; `OFF` never; a station with no screens counts as down;
+   a bumped or voided task never prints; a held course never prints.
+2. `PrintDedupe` (Room table `print_job(task_id, task_version, printed_at)`, Room v7). RED: same (task, version)
+   prints once across a hub restart (in-memory Room); a recall bumps the version and reprints with "RECALL" on top.
+3. `RawPrinter` (TCP 9100, 3 s connect, 2 retries with 1 s back-off, injected socket factory). RED with a fake
+   socket: bytes equal `EscPos.render`; a refused connect retries twice then raises `PrinterOffline(name)`;
+   no SAD/PAN can reach it (print model has no payment fields; ArchUnit rule: `kitchen` package may not import
+   payment classes).
+4. Wiring in `HubForegroundService`: a single-thread print queue (never blocks the SSE hub), banner event
+   `printer_offline` to POS screens. RED: fake clock — prints < 5 s after the second missed heartbeat (plan §8).
+Needs from others: K2b (stations, tasks on the hub), `kitchen_printer` rows from the cloud (new table V38:
+`id, location_id, station_id, name, host, port default 9100, width 42|48, mode ALWAYS|FALLBACK|OFF, version`),
+set by the back office (K11c). Open: impact printers (TM-U220) need red ink via `ESC r 1` — add to `EscPos`
+as an option, default off.
+
+**K11 — kitchen settings in the back office (starts after B9 admin auth is on main).** The three parked pieces,
+each a thin slice under admin auth, none on device tokens:
+- **K11a — prep time.** `catalog_item.prep_s` (0..7200, null = start now), copied to `menu_item.prep_s` by publish.
+  `PATCH /admin/catalog/items/{id}` accepts `prepS` with `MENU_EDIT`; audit entry. RED: set → publish → K8 uses it;
+  out of range 400; without `MENU_EDIT` 403; foreign item 404; publish without the field leaves the store value.
+- **K11b — kitchen capacity and late times.** `GET/PUT /admin/locations/{id}/kitchen` → `{itemsPer15m,
+  ordersPer15m, baseQuoteMin, warnAfterS, lateAfterS, stations:[{id, warnAfterS, lateAfterS}]}` (writes
+  `kds_alert_policy`) with `LOCATION_EDIT`, `If-Match` version (add `version` to `kitchen_capacity`), audit.
+  Publishes `kitchen` once on save so quotes move at once. RED: 409 stale, 400 on 0 or negative caps (null = no
+  cap), 400 when late ≤ warn (the table's own check), 403/404 as above, a save republishes the load.
+- **K11c — printers.** CRUD on `kitchen_printer` (V38) with `LOCATION_EDIT`; host must be a private LAN address
+  (RFC 1918 / link-local) so the hub never prints to the internet. RED: public IP 400, width other than 42/48 400.
+- **K11d — speed report.** `GET /admin/locations/{id}/kitchen/speed?from&to` → `SpeedReport` with `REPORTS_SALES`
+  (or a new `REPORTS_KITCHEN` — open question); range ≤ 92 days; times in the location's zone. RED: 403 without
+  the permission, other merchant 404, range too long 400, empty range all zeros.
+Migrations: V38 printers, V39 capacity version + catalog prep. Back-office screens are the back-office session's job;
+hand-over note goes to the shared folder when K11 starts.
+
+Open questions: 3) K11d — reuse `REPORTS_SALES` or add `REPORTS_KITCHEN` (needs a constraint change on their
+table)? 4) K7b — should `FALLBACK` also print when the whole hub loses the cloud but screens are fine? Draft: no;
+screens on the LAN are the source of truth.
+
 ### 10.6 (continued) K5 test lists and audit notes
 
 **RED tests (K5b)** — `KdsIT`: held list on the board (order, state, lines, location scoping), fire moves a course out

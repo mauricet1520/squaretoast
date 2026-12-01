@@ -868,3 +868,24 @@ Why: no discount table exists, so a server cannot take 20% off for a regular or 
 - B12a math: `DiscountCalculatorTest`: `pctUsesPpmAndRoundsHalfUpToCent`, `neverExceedsLineOrCheck`, `itemDiscountsBeforeCheckDiscounts`, `checkDiscountSpreadsToTheCent`, `stackedDiscountsStopAtZero`, `scheduleUsesStoreTimezoneAndCrossesMidnight`.
 - B12b apply: `OrderDiscountIT`: `needsStaffSession`, `managerDiscountNeedsApproverWithPermission`, `wrongApproverPinLocksAfterFive`, `outsideScheduleOrArchivedRefused`, `refusedOnceOrderHasPayment`, `valueFrozenWhenRuleChanges`, `removeKeepsRowAndIsAudited`; `TaxDiscountIT`: `discountReducesTaxableBaseTipsStayNonTaxable`, `splitChecksShareCheckDiscountToTheCent`, `serviceChargeOnDiscountedSubtotal`.
 - B12c offline: `OfflineDiscountIT`: `plainDiscountAppliesThroughOutbox`, `approvalDiscountRefusedOffline`, `scheduleJudgedAtClientTime`, `replayIsIdempotent`.
+
+### B12 as built (audit and security review 2026-12-01)
+- Built in three steps, each with its tests committed first: B12a (V26, rules API, `GET /device/discounts`, domain `DiscountCalculator` and `DiscountSchedule`), B12b (V27, apply and remove on the POS, bill math), B12c (V28, offline discounts). Audit fixes followed.
+- Audit fixes:
+  - the approver lock lasts 15 minutes from the fifth wrong PIN (it was a sliding window that could end after a minute);
+  - a fixed charge (a delivery fee) stays when discounts and comps take every line; it follows the undiscounted shares;
+  - applying or removing a discount takes the same payment advisory lock per check as a payment start or an offline claim, then the check rows, so a claim cannot slip in beside a discount.
+- Security review: no findings at 8 or above.
+- Differences from the plan:
+  - Offline discounts use their own endpoint, `POST /device/orders/{id}/discounts/offline` with a POS `clientId` (like B10's offline punches), not a `/sync/mutations` type. 404 means the order has not synced yet (retry); 409 is final.
+  - The signed-in person offline is proven by a staff session on that POS around `appliedAt` (5 minutes of slack), as B10 does.
+  - The bill shows `discountCents` and `compCents` apart; `subtotalCents` stays before discounts. A check discount is worked out on the whole order and each split check takes its share of every line's net, so tax and comps split to the cent.
+  - A manager applying a rule that needs approval is recorded as their own approver (`approved_by` = themself). Nobody approves their own request through the PIN path.
+  - Approver PIN attempts live in `staff_approval_attempt`, keyed by the approver, purged after 30 days. A lock writes `STAFF_APPROVAL_LOCKED`.
+  - The planned `TaxDiscountIT` and `OfflineDiscountIT` tests live in `OrderDiscountIT`, one database container instead of three (memory).
+  - `AdminAccess.posPermissions` now holds the POS permission rule for both sign-in and approvals.
+- Still open:
+  - offline, the POS's clock is believed between the order's opening and now, so a scheduled (happy-hour) discount can be claimed for any moment the order was open and the person signed in;
+  - per-check service-charge shares are each rounded on their own, so across split checks they may differ from the order's charge by a cent (as before B12);
+  - tip suggestions on the POS should stay on the pre-discount subtotal (Android follow-up);
+  - the Android screens for discounts and comps, and the reports (B14, B15).

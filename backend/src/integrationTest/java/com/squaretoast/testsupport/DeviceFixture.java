@@ -252,6 +252,19 @@ public final class DeviceFixture {
         db.sql("update menu_item set kds_station_id = ? where id = ?").params(station, menuItem).update();
     }
 
+    /** K3: one more station an item goes to (an item can go to several). */
+    public void route(UUID menuItem, UUID station) {
+        db.sql("insert into menu_item_station(menu_item_id, station_id) values (?, ?)").params(menuItem, station).update();
+    }
+
+    public HttpResponse<String> stationBump(@Nullable String token, UUID course, UUID station) {
+        return send("POST", "/courses/" + course + "/stations/" + station + "/bump", "{}", token);
+    }
+
+    public HttpResponse<String> stationRecall(@Nullable String token, UUID course, UUID station) {
+        return send("POST", "/courses/" + course + "/stations/" + station + "/recall", "{}", token);
+    }
+
     public UUID courseOf(UUID order, int courseNo) {
         return db.sql("select id from course where order_id = ? and course_no = ?").params(order, courseNo)
                 .query(UUID.class).single();
@@ -259,6 +272,24 @@ public final class DeviceFixture {
 
     public HttpResponse<String> bill(@Nullable String token, UUID check) {
         return send("GET", "/checks/" + check + "/bill", null, token);
+    }
+
+    public HttpResponse<String> kdsSettings(@Nullable String token) {
+        return send("GET", "/kds/settings", null, token);
+    }
+
+    /** K6b: this screen's own look (layout, density, contrast). */
+    public HttpResponse<String> kdsDisplay(@Nullable String token) {
+        return send("GET", "/kds/display", null, token);
+    }
+
+    public HttpResponse<String> putKdsDisplay(@Nullable String token, String json) {
+        return send("PUT", "/kds/display", json, token);
+    }
+
+    /** K9: the kitchen's load and the quote it gives. */
+    public HttpResponse<String> kitchenLoad(@Nullable String token) {
+        return send("GET", "/kitchen/load", null, token);
     }
 
     public HttpResponse<String> board(@Nullable String token) {

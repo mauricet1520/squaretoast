@@ -8,6 +8,7 @@ import com.squaretoast.order.KdsTickets;
 import com.squaretoast.order.KdsTickets.Ticket;
 import com.squaretoast.order.OrderRejected;
 import com.squaretoast.realtime.RealtimeStreams;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -39,7 +40,16 @@ class KdsController {
 
     record TransitionRequest(@Nullable String action, @Nullable String expectedFrom) {}
 
-    record BoardView(long lastSeq, List<Ticket> tickets) {}
+    /** {@code serverTime} lets a screen correct its own clock before it shows ticket ages. */
+    record BoardView(long lastSeq, String serverTime, List<Ticket> tickets, List<Ticket> held) {}
+
+    record StationTimers(String station, int warnAfterSeconds, int lateAfterSeconds) {}
+
+    /** Timer colours: the location's (or the defaults), and each station that overrides them. */
+    record SettingsView(int warnAfterSeconds, int lateAfterSeconds, List<StationTimers> stations) {}
+
+    static final int DEFAULT_WARN_S = 480;
+    static final int DEFAULT_LATE_S = 900;
 
     record StreamTicket(String ticket, int expiresInSeconds) {}
 
@@ -49,7 +59,7 @@ class KdsController {
         private static final long serialVersionUID = 1L;
     }
 
-    private static final Set<String> CONFLICTS = Set.of("STALE_STATE", "ILLEGAL_TRANSITION");
+    private static final Set<String> CONFLICTS = Set.of("STALE_STATE", "ILLEGAL_TRANSITION", "NOTHING_TO_MOVE");
 
     private final KdsTickets tickets;
     private final DeviceOrderService orders;
@@ -74,7 +84,25 @@ class KdsController {
     @GetMapping(path = "/kds/board", version = "1")
     BoardView board(@RequestAttribute(DevicePrincipal.ATTRIBUTE) DevicePrincipal device) {
         long head = streams.head(device.locationId());
-        return new BoardView(head, tickets.board(device.locationId()));
+        return new BoardView(head, Instant.now().toString(), tickets.board(device.locationId()), tickets.held(device.locationId()));
+    }
+
+    @GetMapping(path = "/kds/settings", version = "1")
+    SettingsView settings(@RequestAttribute(DevicePrincipal.ATTRIBUTE) DevicePrincipal device) {
+        List<int[]> location = db.sql("select warn_after_s, late_after_s from kds_alert_policy where location_id = ? and station_id is null")
+                .params(device.locationId())
+                .query((rs, n) -> new int[] {rs.getInt(1), rs.getInt(2)})
+                .list();
+        List<StationTimers> stations = db.sql("""
+                select s.name, p.warn_after_s, p.late_after_s
+                from kds_alert_policy p join kds_station s on s.id = p.station_id
+                where p.location_id = ? and s.location_id = p.location_id
+                order by lower(s.name), s.id""")
+                .params(device.locationId())
+                .query((rs, n) -> new StationTimers(rs.getString(1), rs.getInt(2), rs.getInt(3)))
+                .list();
+        int[] own = location.isEmpty() ? new int[] {DEFAULT_WARN_S, DEFAULT_LATE_S} : location.get(0);
+        return new SettingsView(own[0], own[1], stations);
     }
 
     @PostMapping(path = "/courses/{courseId}/transitions", version = "1")
@@ -91,6 +119,31 @@ class KdsController {
         try {
             tx.executeWithoutResult(s ->
                     orders.transitionCourse(device.deviceId(), device.locationId(), order.get(), courseId, action, from));
+        } catch (OrderRejected e) {
+            return CONFLICTS.contains(e.reason())
+                    ? ResponseEntity.status(HttpStatus.CONFLICT).body(new Problem(e.reason()))
+                    : ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.of(tickets.ticket(courseId));
+    }
+
+    /** K3: a station finishes its part of a course. 409 when that station has nothing cooking on it. */
+    @PostMapping(path = "/courses/{courseId}/stations/{stationId}/bump", version = "1")
+    ResponseEntity<?> stationBump(@RequestAttribute(DevicePrincipal.ATTRIBUTE) DevicePrincipal device,
+                                  @PathVariable UUID courseId, @PathVariable UUID stationId) {
+        return station(device, courseId, stationId, true);
+    }
+
+    /** K3: a station takes its part of a course back. 409 when that station has nothing done on it. */
+    @PostMapping(path = "/courses/{courseId}/stations/{stationId}/recall", version = "1")
+    ResponseEntity<?> stationRecall(@RequestAttribute(DevicePrincipal.ATTRIBUTE) DevicePrincipal device,
+                                    @PathVariable UUID courseId, @PathVariable UUID stationId) {
+        return station(device, courseId, stationId, false);
+    }
+
+    private ResponseEntity<?> station(DevicePrincipal device, UUID courseId, UUID stationId, boolean bump) {
+        try {
+            tx.executeWithoutResult(s -> orders.stationTask(device.deviceId(), device.locationId(), courseId, stationId, bump));
         } catch (OrderRejected e) {
             return CONFLICTS.contains(e.reason())
                     ? ResponseEntity.status(HttpStatus.CONFLICT).body(new Problem(e.reason()))

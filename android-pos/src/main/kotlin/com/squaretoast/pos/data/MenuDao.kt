@@ -16,6 +16,7 @@ interface MenuDao {
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertItems(items: List<MenuItemEntity>)
     @Query("select * from modifier_group where menuItemId = :menuItemId order by position") suspend fun groupsFor(menuItemId: String): List<ModifierGroupEntity>
     @Query("select * from modifier_option where groupId in (:groupIds) order by position") suspend fun optionsFor(groupIds: List<String>): List<ModifierOptionEntity>
+    @Query("select * from modifier_option where id in (:ids)") suspend fun optionsByIds(ids: List<String>): List<ModifierOptionEntity>
     @Query("select distinct menuItemId from modifier_group") fun observeItemsWithOptions(): Flow<List<String>>
     @Query("delete from modifier_group") suspend fun clearGroups()
     @Query("delete from modifier_option") suspend fun clearOptions()

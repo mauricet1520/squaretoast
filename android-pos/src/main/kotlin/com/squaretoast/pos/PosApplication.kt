@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.room.Room
 import com.squaretoast.pos.data.AppDatabase
 import com.squaretoast.pos.data.OrderRepository
+import com.squaretoast.pos.hub.HubRuntime
 import com.squaretoast.pos.log.ScrubbingTree
 import com.squaretoast.pos.sync.CloudApi
 import com.squaretoast.pos.sync.DeviceCredentialStore
@@ -46,7 +47,7 @@ object AppModule {
         Room.databaseBuilder(context, AppDatabase::class.java, "pos.db").addMigrations(*AppDatabase.MIGRATIONS).build()
 
     @Provides @Singleton
-    fun orders(db: AppDatabase): OrderRepository = OrderRepository(db, Clock.systemUTC())
+    fun orders(db: AppDatabase, hub: HubRuntime): OrderRepository = OrderRepository(db, Clock.systemUTC(), hub.board)
 
     @Provides @Singleton
     fun credentials(@ApplicationContext context: Context): DeviceCredentialStore = DeviceCredentialStore(context)

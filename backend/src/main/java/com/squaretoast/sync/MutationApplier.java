@@ -36,11 +36,14 @@ class MutationApplier {
 
     /** {@code checkId} is the POS's own check id, sent when it may have issued an offline claim for the check. */
     private record OrderPlaced(String orderId, String locationId, @Nullable String tableLabel, List<Line> lines,
-                               @Nullable String checkId, @Nullable Long placedAt) {}
+                               @Nullable String checkId, @Nullable Long placedAt, @Nullable String priority) {}
 
-    /** {@code optionIds} is absent from POS builds before Slice 9; that means no options. */
+    /**
+     * {@code optionIds} is absent from POS builds before Slice 9; that means no options. {@code note} and
+     * {@code allergens} (K4) are absent from older builds too; that means none.
+     */
     private record Line(String lineId, String courseId, int course, int seat, String menuItemId, int quantity,
-                        @Nullable List<String> optionIds) {}
+                        @Nullable List<String> optionIds, @Nullable String note, @Nullable List<String> allergens) {}
 
     private record CourseTransitioned(String courseId, String action, String from) {}
 
@@ -116,10 +119,11 @@ class MutationApplier {
                     List<PlacedLine> lines = p.lines().stream().map(l -> new PlacedLine(UUID.fromString(l.lineId()),
                             UUID.fromString(l.courseId()), l.course(), l.seat(), UUID.fromString(l.menuItemId()),
                             l.quantity(), l.optionIds() == null ? List.of()
-                                    : l.optionIds().stream().map(UUID::fromString).toList())).toList();
+                                    : l.optionIds().stream().map(UUID::fromString).toList(),
+                            l.note(), l.allergens() == null ? List.of() : List.copyOf(l.allergens()))).toList();
                     String check = p.checkId();
                     orders.placeOrder(device.deviceId(), device.locationId(), orderId, p.tableLabel(), lines,
-                            check == null ? null : UUID.fromString(check), p.placedAt());
+                            check == null ? null : UUID.fromString(check), p.placedAt(), p.priority());
                 }
                 case "COURSE_TRANSITIONED" -> {
                     CourseTransitioned p = JSON.readValue(payload, CourseTransitioned.class);

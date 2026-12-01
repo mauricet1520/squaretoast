@@ -33,11 +33,16 @@ public class OrderCommitService {
     private final JdbcClient jdbc;
     private final MenuRepository menus;
     private final RealtimePublisher realtime;
+    private final KitchenTasks tasks;
+    private final KdsTickets tickets;
 
-    OrderCommitService(JdbcClient jdbc, MenuRepository menus, RealtimePublisher realtime) {
+    OrderCommitService(JdbcClient jdbc, MenuRepository menus, RealtimePublisher realtime, KitchenTasks tasks,
+                       KdsTickets tickets) {
+        this.tickets = tickets;
         this.jdbc = jdbc;
         this.menus = menus;
         this.realtime = realtime;
+        this.tasks = tasks;
     }
 
     @Transactional
@@ -79,6 +84,7 @@ public class OrderCommitService {
                 throw new CommitException.Conflict(manual ? "ITEM_86ED" : "OVERSOLD", d.getKey());
             }
         }
+        tasks.create(orderId); // K3: the kitchen's work exists from commit, in the same transaction as the stock
         if (!demand.isEmpty()) {
             realtime.publish(location, AvailabilityEvents.TOPIC,
                     () -> AvailabilityEvents.payload(menus.load(location).orElseThrow(), demand.keySet()));
@@ -87,6 +93,10 @@ public class OrderCommitService {
                 .params(orderId).query(Boolean.class).single();
         if (guestOrder) { // Slice 13: every POS drops its Accept button and shows the new check
             realtime.publish(location, Topics.ORDER, () -> new Accepted(orderId, "ACCEPTED"));
+        }
+        // K5b: kitchen screens hear of the new order's held courses now, not at their next board fetch.
+        for (KdsTickets.Ticket t : tickets.forOrder(orderId)) {
+            realtime.publish(location, Topics.COURSE, () -> t);
         }
     }
 

@@ -1,0 +1,6 @@
+# Integration tests only (layered over src/main/resources/application.yaml).
+# K9: the 5 s kitchen-load publisher would drop "kitchen" events into other tests' streams; tests call it directly.
+squaretoast:
+  kitchen:
+    load:
+      publish: false

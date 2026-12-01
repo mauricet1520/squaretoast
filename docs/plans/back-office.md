@@ -852,7 +852,7 @@ Why: no discount table exists, so a server cannot take 20% off for a regular or 
   - Never more than the line or the check; never negative; stacked discounts stop at zero.
   - `CheckBalance` subtracts discounts before tax: discounts lower the taxable base. Percentage service charges use the discounted subtotal. Tips are untouched and stay non-taxable.
   - The balance gains `discountCents` and `compCents`; tip suggestions on the POS stay on the pre-discount subtotal (Android follow-up).
-- **Offline:** discounts that need no approval also go through the outbox as a `DISCOUNT_APPLIED` mutation; the server re-checks the rule and the schedule at the mutation's client time, and a refusal is a normal conflict. Approval discounts and comps need a connection (a PIN cannot be checked offline).
+- **Offline:** discounts that need no approval also go through the outbox as a `DISCOUNT_APPLIED` mutation; the server re-checks the rule and the schedule at the mutation's client time, but only when that time is after the order opened and not after the server received it (else server time), and a refusal is a normal conflict. Approval discounts and comps need a connection (a PIN cannot be checked offline).
 - **Not in B12:** automatic discounts (happy hour applied without a tap), promo codes and QR guest discounts, BOGO and combo rules, loyalty (guest plan G17), refunds after payment (B13), reports (B14/B15), the Android screens (POS UI slice).
 
 **Defaults for the owner to approve:**

@@ -412,4 +412,63 @@ class VoidIT {
         assertThat(m.onHand(potato)).isEqualTo(2);
         assertThat(a.count("select count(*) from realtime_event where location_id = ? and topic = 'availability'", east)).isEqualTo(before + 1);
     }
+
+    // ------------------------------------------------------------------ B13c offline (device token alone)
+
+    private HttpResponse<String> offline(UUID order, UUID line, UUID clientId, UUID employee, int qty, java.time.Instant at) {
+        ObjectNode b = obj().put("clientId", clientId.toString()).put("employeeId", employee.toString()).put("qty", qty)
+                .put("reason", "Rang in wrong").put("voidedAt", at.toString());
+        return a.send("POST", "/device/orders/" + order + "/lines/" + line + "/void/offline", b.toString(), null, null, pos.token());
+    }
+
+    @Test
+    void voidBeforeSendAppliesOffline() {
+        UUID[] o = order(3);
+        UUID l = line(o[0], fries);
+        java.time.Instant at = java.time.Instant.now().minusSeconds(60);
+        HttpResponse<String> r = offline(o[0], l, UUID.randomUUID(), pat, 2, at);
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(201);
+        UUID id = UUID.fromString(json(r).get("id").asString());
+        assertThat(a.db.sql("select voided_by from order_line_void where id = ?").params(id).query(UUID.class).single()).isEqualTo(pat);
+        assertThat(m.onHand(potato)).isEqualTo(100 - 2);
+        assertThat(bill(o[1]).get("subtotalCents").asLong()).isEqualTo(1000 + 500);
+        assertThat(events("LINE_VOIDED")).isEqualTo(1);
+        assertThat(offline(o[0], l, UUID.randomUUID(), sam, 1, at).statusCode()).as("never signed in on this POS").isEqualTo(409);
+        assertThat(offline(o[0], l, UUID.randomUUID(), pat, 2, at).statusCode()).as("only 1 left").isEqualTo(409);
+        assertThat(offline(UUID.randomUUID(), l, UUID.randomUUID(), pat, 1, at).statusCode()).as("order not synced yet").isEqualTo(404);
+    }
+
+    @Test
+    void voidAfterSendRefusedOffline() {
+        UUID[] o = order(2);
+        fire(o[0], 1);
+        assertThat(offline(o[0], line(o[0], fries), UUID.randomUUID(), pat, 1, java.time.Instant.now()).statusCode()).isEqualTo(409);
+        assertThat(a.count("select count(*) from order_line_void where order_id = ?", o[0])).isZero();
+        assertThat(m.onHand(potato)).isEqualTo(96);
+    }
+
+    @Test
+    void offlineVoidRefusedOnceServerSeesFire() {
+        UUID[] o = order(2);
+        java.time.Instant before = java.time.Instant.now().minusSeconds(60); // voided offline before the fire synced
+        fire(o[0], 1);
+        assertThat(offline(o[0], line(o[0], fries), UUID.randomUUID(), pat, 1, before).statusCode()).isEqualTo(409);
+        assertThat(a.count("select count(*) from order_line_void where order_id = ?", o[0])).isZero();
+    }
+
+    @Test
+    void replayIsIdempotent() {
+        UUID[] o = order(3);
+        UUID l = line(o[0], fries);
+        UUID client = UUID.randomUUID();
+        java.time.Instant at = java.time.Instant.now().minusSeconds(60);
+        HttpResponse<String> first = offline(o[0], l, client, pat, 1, at);
+        HttpResponse<String> again = offline(o[0], l, client, pat, 1, at);
+        assertThat(first.statusCode()).isEqualTo(201);
+        assertThat(again.statusCode()).isEqualTo(201);
+        assertThat(json(again).get("id").asString()).isEqualTo(json(first).get("id").asString());
+        assertThat(a.count("select count(*) from order_line_void where order_id = ?", o[0])).isEqualTo(1);
+        assertThat(m.onHand(potato)).isEqualTo(100 - 4);
+        assertThat(offline(o[0], l, client, pat, 2, at).statusCode()).as("same id, other content").isEqualTo(409);
+    }
 }

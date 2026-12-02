@@ -83,7 +83,7 @@ class CheckBalance {
         CurrencyCode currency = CurrencyCode.of(h.currency());
 
         List<LineRow> lines = db.sql("""
-                select l.id, l.qty * (l.unit_price_cents + coalesce(sum(m.price_delta_cents), 0)) as amount,
+                select l.id, (l.qty - coalesce((select sum(v.qty) from order_line_void v where v.line_id = l.id), 0)) * (l.unit_price_cents + coalesce(sum(m.price_delta_cents), 0)) as amount,
                        l.tax_category, l.temp
                 from order_line l left join order_line_modifier m on m.order_line_id = l.id
                 where l.order_id = ? group by l.id order by l.id""")

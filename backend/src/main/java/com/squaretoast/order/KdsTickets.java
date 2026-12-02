@@ -48,6 +48,7 @@ public class KdsTickets {
                 select c.id, c.order_id, c.course_no, c.state, t.label
                 from course c join orders o on o.id = c.order_id left join dining_table t on t.id = o.table_id
                 where o.location_id = ? and o.status <> 'VOID' and c.state in ('FIRE', 'PREPPING', 'READY')
+                  and exists (select 1 from order_line l where l.course_id = c.id and (l.qty - coalesce((select sum(v.qty) from order_line_void v where v.line_id = l.id), 0)) > 0)
                 order by (select min(x.seq) from course_transition x where x.course_id = c.id and x.to_state = 'FIRE')
                          nulls last, c.id
                 limit ?""")
@@ -67,9 +68,9 @@ public class KdsTickets {
                         .add(rs.getString("name_snapshot")))
                 .list();
         List<Line> lines = db.sql("""
-                select l.id, l.name_snapshot, l.qty, s.name as station
+                select l.id, l.name_snapshot, (l.qty - coalesce((select sum(v.qty) from order_line_void v where v.line_id = l.id), 0)) as qty, s.name as station
                 from order_line l join menu_item m on m.id = l.menu_item_id left join kds_station s on s.id = m.kds_station_id
-                where l.course_id = ? order by l.name_snapshot, l.id""")
+                where l.course_id = ? and (l.qty - coalesce((select sum(v.qty) from order_line_void v where v.line_id = l.id), 0)) > 0 order by l.name_snapshot, l.id""")
                 .params(h.courseId())
                 .query((rs, n) -> {
                     UUID id = rs.getObject("id", UUID.class);

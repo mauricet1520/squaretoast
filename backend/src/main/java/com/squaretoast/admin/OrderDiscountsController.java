@@ -13,7 +13,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -39,16 +38,11 @@ import org.springframework.web.bind.annotation.RestController;
 class OrderDiscountsController {
 
     static final int MAX_REASON = 200;
-    private static final int LOCK_AFTER = 5;
-    private static final long LOCK_SECONDS = 15 * 60;
-    private static final Pattern PIN = Pattern.compile("[0-9]{6}");
 
     record ApplyRequest(@Nullable UUID discountId, @Nullable UUID lineId, @Nullable Long value, @Nullable String reason,
                         @Nullable UUID approverId, @Nullable String approverPin) {}
 
     record Applied(UUID id) {}
-
-    record Problem(String error) {}
 
     private record Order(UUID id, UUID merchant, ZoneId zone, Instant openedAt) {}
 
@@ -64,19 +58,16 @@ class OrderDiscountsController {
 
     private final JdbcClient db;
     private final StaffSessions sessions;
-    private final Pins pins;
     private final AdminAccess access;
     private final AuditLog audit;
-    private final com.squaretoast.payment.PaymentService payments;
+    private final OrderGuard guard;
 
-    OrderDiscountsController(JdbcClient db, StaffSessions sessions, Pins pins, AdminAccess access, AuditLog audit,
-                             com.squaretoast.payment.PaymentService payments) {
+    OrderDiscountsController(JdbcClient db, StaffSessions sessions, AdminAccess access, AuditLog audit, OrderGuard guard) {
         this.db = db;
         this.sessions = sessions;
-        this.pins = pins;
         this.access = access;
         this.audit = audit;
-        this.payments = payments;
+        this.guard = guard;
     }
 
     @PostMapping(path = "/device/orders/{orderId}/discounts", version = "1")
@@ -102,7 +93,8 @@ class OrderDiscountsController {
                     .contains(Permission.DISCOUNT_APPLY_MANAGER)) {
                 approvedBy = staff.employeeId();
             } else {
-                ResponseEntity<?> refused = approve(device, order.merchant(), staff.employeeId(), body);
+                ResponseEntity<?> refused = guard.approve(device, order.merchant(), staff.employeeId(), body.approverId(),
+                        body.approverPin(), Permission.DISCOUNT_APPLY_MANAGER);
                 if (refused != null) {
                     return refused;
                 }
@@ -216,7 +208,7 @@ class OrderDiscountsController {
         if (rule.comp() && reason == null) {
             throw AdminDenied.badRequest();
         }
-        requireNoPayment(orderId);
+        guard.requireNoPayment(orderId);
         return new Prepared(rule, line, percent, value, reason);
     }
 
@@ -263,7 +255,7 @@ class OrderDiscountsController {
         if (row.removed()) {
             return ResponseEntity.noContent().build();
         }
-        requireNoPayment(orderId);
+        guard.requireNoPayment(orderId);
         if (!row.appliedBy().equals(staff.employeeId()) && !access.posPermissions(staff.appUserId(), order.merchant(),
                 device.locationId()).contains(Permission.DISCOUNT_APPLY_MANAGER)) {
             throw AdminDenied.forbidden();
@@ -275,104 +267,10 @@ class OrderDiscountsController {
         return ResponseEntity.noContent().build();
     }
 
-    // ------------------------------------------------------------------ approval
-
-    /**
-     * Checks the named approver's PIN and rights; null when approved, else the refusal to send. Refusals are returned,
-     * not thrown, so the attempt is kept.
-     */
-    private @Nullable ResponseEntity<?> approve(DevicePrincipal device, UUID merchant, UUID applier, ApplyRequest body) {
-        UUID approver = body.approverId();
-        String pin = body.approverPin();
-        if (approver == null || pin == null) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(new Problem("APPROVAL_REQUIRED"));
-        }
-        if (approver.equals(applier)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(new Problem("APPROVER_NOT_ALLOWED"));
-        }
-        // one attempt per approver at a time, so parallel guesses cannot all slip in under the lock
-        record Person(@Nullable UUID appUser) {}
-        Person person = db.sql("""
-                select e.app_user_id from employee e
-                where e.id = ? and e.merchant_id = ? and e.archived_at is null
-                  and exists (select 1 from employee_job a where a.employee_id = e.id and a.location_id = ? and a.ended_at is null)
-                for update of e""")
-                .params(approver, merchant, device.locationId())
-                .query((rs, n) -> new Person(rs.getObject(1, UUID.class))).optional().orElse(null);
-        if (person == null) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(new Problem("APPROVER_NOT_ALLOWED"));
-        }
-        db.sql("delete from staff_approval_attempt where employee_id = ? and at < now() - interval '30 days'").params(approver).update();
-        long retry = lockedFor(approver);
-        if (retry > 0) {
-            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header("Retry-After", Long.toString(retry)).build();
-        }
-        // the stored HMAC is compared in the database, as at sign-in; a malformed PIN is simply wrong
-        boolean ok = PIN.matcher(pin).matches() && db.sql("select count(*) from employee where id = ? and pin_hmac = ?")
-                .params(approver, pins.hmac(merchant, pin)).query(Long.class).single() > 0;
-        db.sql("insert into staff_approval_attempt(employee_id, device_id, ok) values (?, ?, ?)")
-                .params(approver, device.deviceId(), ok).update();
-        if (!ok) {
-            if (lockedFor(approver) > 0) {
-                audit.record(new AuditLog.Entry(merchant, device.locationId(), AuditLog.Actor.device(device.deviceId()), null,
-                        "STAFF_APPROVAL_LOCKED", "employee", approver, null, null));
-            }
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(new Problem("APPROVER_PIN_WRONG"));
-        }
-        if (!access.posPermissions(person.appUser(), merchant, device.locationId()).contains(Permission.DISCOUNT_APPLY_MANAGER)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(new Problem("APPROVER_NOT_ALLOWED"));
-        }
-        return null;
-    }
-
-    /** Seconds left on the approver's lock: 5 wrong PINs within 15 minutes since their last right one. */
-    private long lockedFor(UUID approver) {
-        java.util.List<Instant> wrong = db.sql("""
-                select at from staff_approval_attempt
-                where employee_id = ? and not ok and at > now() - interval '15 minutes'
-                  and at > coalesce((select max(at) from staff_approval_attempt where employee_id = ? and ok), '-infinity')
-                order by at desc""")
-                .params(approver, approver).query((rs, n) -> rs.getTimestamp(1).toInstant()).list();
-        if (wrong.size() < LOCK_AFTER) {
-            return 0;
-        }
-        Instant until = wrong.get(0).plusSeconds(LOCK_SECONDS);
-        return Math.max(1, until.getEpochSecond() - Instant.now().getEpochSecond());
-    }
-
-    // ------------------------------------------------------------------ checks
-
-    /**
-     * Locks the order, then its checks (the row a payment start locks), so a discount and a payment never interleave.
-     * 404 for an order at another store.
-     */
+    /** Locks the order and its checks via {@link OrderGuard}; 404 for an order at another store. */
     private Order lockOrder(UUID orderId, UUID store) {
-        Order order = db.sql("""
-                select o.id, l.merchant_id, l.timezone, o.opened_at from orders o join location l on l.id = o.location_id
-                where o.id = ? and o.location_id = ? for update of o""")
-                .params(orderId, store)
-                .query((rs, n) -> new Order(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), ZoneId.of(rs.getString(3)),
-                        rs.getTimestamp(4).toInstant()))
-                .optional().orElseThrow(AdminDenied::notFound);
-        // the same locks, in the same order, as a payment start or an offline claim on each check: advisory, then the row
-        for (UUID check : db.sql("select id from guest_check where order_id = ? order by id").params(orderId).query(UUID.class).list()) {
-            payments.lockTarget(check);
-        }
-        db.sql("select id from guest_check where order_id = ? order by id for update").params(orderId).query(UUID.class).list();
-        return order;
-    }
-
-    /** 409 once money has moved on the order: a payment not FAILED or CANCELED, or an offline claim. */
-    private void requireNoPayment(UUID orderId) {
-        long paid = db.sql("""
-                select count(*) from payment p join guest_check g on g.id = coalesce(p.check_id, p.claim_check_id)
-                where g.order_id = ? and p.status not in ('FAILED', 'CANCELED')""").params(orderId).query(Long.class).single();
-        long claimed = db.sql("""
-                select count(*) from offline_check_claim c join guest_check g on g.id = c.check_id where g.order_id = ?""")
-                .params(orderId).query(Long.class).single();
-        if (paid + claimed > 0) {
-            throw AdminDenied.conflict();
-        }
+        OrderGuard.Order o = guard.lockOrder(orderId, store);
+        return new Order(o.id(), o.merchant(), o.zone(), o.openedAt());
     }
 
     private boolean covers(Rule r, UUID store) {

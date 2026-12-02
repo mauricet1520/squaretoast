@@ -348,7 +348,7 @@ class VoidIT {
     void paymentOnVoidCheckRefused() {
         UUID[] o = order(1);
         assertThat(voidOrder(patToken, o[0], obj().put("reason", "Walked out")).statusCode()).isEqualTo(204);
-        assertThat(d.pay(pos.token(), o[1], DeviceFixture.payBody(UUID.randomUUID(), "CASH", 0)).statusCode()).isEqualTo(409);
+        assertThat(d.pay(pos.token(), o[1], DeviceFixture.payBody(UUID.randomUUID(), "CARD_PRESENT", 0)).statusCode()).isEqualTo(409);
     }
 
     @Test

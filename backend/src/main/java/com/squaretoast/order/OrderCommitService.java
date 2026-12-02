@@ -65,7 +65,8 @@ public class OrderCommitService {
         UUID location = found.get();
         LocationMenu menu = menus.load(location).orElseThrow();
 
-        SortedMap<UUID, Long> demand = InventoryDemand.of(lines(orderId, menu));
+        List<Placed> placed = lines(orderId, menu);
+        SortedMap<UUID, Long> demand = InventoryDemand.of(placed.stream().map(Placed::demand).toList());
         for (Map.Entry<UUID, Long> d : demand.entrySet()) {
             int updated = jdbc.sql("""
                     update inventory_item
@@ -77,6 +78,14 @@ public class OrderCommitService {
                 boolean manual = jdbc.sql("select manually_86ed from inventory_item where id = ? and location_id = ?")
                         .params(d.getKey(), location).query(Boolean.class).optional().orElse(false);
                 throw new CommitException.Conflict(manual ? "ITEM_86ED" : "OVERSOLD", d.getKey());
+            }
+        }
+        // B13: what one unit of each line took, so a void restocks exactly that even after a recipe edit
+        for (Placed p : placed) {
+            LineDemand one = new LineDemand(p.demand().item(), 1, p.demand().optionIds());
+            for (Map.Entry<UUID, Long> d : InventoryDemand.of(List.of(one)).entrySet()) {
+                jdbc.sql("insert into order_line_consumption(line_id, inventory_item_id, qty_per_unit) values (?, ?, ?)")
+                        .params(p.lineId(), d.getKey(), d.getValue()).update();
             }
         }
         if (!demand.isEmpty()) {
@@ -93,7 +102,9 @@ public class OrderCommitService {
     /** What the POS and kitchen hear when staff accept a guest QR order. */
     record Accepted(UUID orderId, String status) {}
 
-    private List<LineDemand> lines(UUID orderId, LocationMenu menu) {
+    private record Placed(UUID lineId, LineDemand demand) {}
+
+    private List<Placed> lines(UUID orderId, LocationMenu menu) {
         record Line(UUID id, UUID menuItemId, int qty) {}
         List<Line> lines = jdbc.sql("select id, menu_item_id, qty from order_line where order_id = ? order by id")
                 .param(orderId)
@@ -117,7 +128,7 @@ public class OrderCommitService {
                         .add(rs.getObject("modifier_option_id", UUID.class)))
                 .list();
 
-        List<LineDemand> result = new ArrayList<>();
+        List<Placed> result = new ArrayList<>();
         for (Line line : lines) {
             MenuItem item = menu.item(line.menuItemId())
                     .orElseThrow(() -> new CommitException.Rejected("ITEM_NOT_AT_LOCATION", null));
@@ -130,7 +141,7 @@ public class OrderCommitService {
             } catch (InvalidModifierSelectionException e) {
                 throw new CommitException.Rejected("INVALID_MODIFIERS", e.reason().name());
             }
-            result.add(new LineDemand(item, line.qty(), options));
+            result.add(new Placed(line.id(), new LineDemand(item, line.qty(), options)));
         }
         return result;
     }

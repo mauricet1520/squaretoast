@@ -34,8 +34,14 @@ public class CheckBills {
         String status = db.sql("select status from guest_check where id = ?").params(checkId).query(String.class).single();
         List<BillLine> lines = new ArrayList<>();
         for (CheckBalance.LineShare share : owed.lines()) {
-            LineInfo info = db.sql("select name_snapshot, qty from order_line where id = ?").params(share.lineId())
+            // B13: the live quantity; a line voided away is left off the bill
+            LineInfo info = db.sql("""
+                    select l.name_snapshot, (l.qty - coalesce((select sum(v.qty) from order_line_void v where v.line_id = l.id), 0)) as qty from order_line l where l.id = ?""")
+                    .params(share.lineId())
                     .query((rs, n) -> new LineInfo(rs.getString("name_snapshot"), rs.getInt("qty"))).single();
+            if (info.qty() == 0) {
+                continue;
+            }
             List<String> modifiers = db.sql("""
                     select name_snapshot from order_line_modifier where order_line_id = ? order by name_snapshot, id""")
                     .params(share.lineId()).query(String.class).list();

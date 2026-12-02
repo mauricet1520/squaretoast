@@ -62,11 +62,12 @@ class GuestOrdersController {
             return out;
         }
         db.sql("""
-                select l.order_id, l.qty, l.name_snapshot,
+                select l.order_id, (l.qty - coalesce((select sum(v.qty) from order_line_void v where v.line_id = l.id), 0)) as qty, l.name_snapshot,
                        string_agg(m.name_snapshot, ', ' order by m.name_snapshot, m.id) as mods
                 from order_line l left join order_line_modifier m on m.order_line_id = l.id
                 where l.order_id in (:orders)
                 group by l.id, l.order_id, l.qty, l.name_snapshot
+                having (l.qty - coalesce((select sum(v.qty) from order_line_void v where v.line_id = l.id), 0)) > 0
                 order by l.name_snapshot, l.id""")
                 .param("orders", orders)
                 .query(rs -> {

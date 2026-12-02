@@ -386,6 +386,18 @@ class VoidIT {
     }
 
     @Test
+    void courseOnVoidedOrderCannotFire() {
+        UUID[] o = order(1);
+        assertThat(voidOrder(patToken, o[0], obj().put("reason", "Walked out")).statusCode()).isEqualTo(204);
+        long before = a.count("select count(*) from course_transition t join course c on c.id = t.course_id where c.order_id = ?", o[0]);
+        HttpResponse<String> r = d.transition(pos.token(), d.courseOf(o[0], 1), "FIRE", "HOLD");
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(409);
+        assertThat(r.body()).contains("ORDER_VOIDED");
+        assertThat(a.count("select count(*) from course_transition t join course c on c.id = t.course_id where c.order_id = ?", o[0]))
+                .as("nothing is sent to the kitchen").isEqualTo(before);
+    }
+
+    @Test
     void kdsTicketDropsVoidedLine() {
         UUID[] o = order(2);
         fire(o[0], 1);

@@ -413,6 +413,42 @@ class VoidIT {
         assertThat(a.count("select count(*) from realtime_event where location_id = ? and topic = 'availability'", east)).isEqualTo(before + 1);
     }
 
+    // ------------------------------------------------------------------ B13 audit
+
+    @Test
+    void voidBeforeAcceptCommitsOnlyLiveQty() {
+        UUID order = m.order(east, fries, 3); // a guest order not yet accepted
+        voided(patToken, order, line(order, fries), qty(2));
+        assertThat(m.commit(order).statusCode()).isIn(200, 204);
+        assertThat(m.onHand(potato)).as("only the 1 fries left is taken").isEqualTo(98);
+        assertThat(a.db.sql("select qty_per_unit from order_line_consumption where line_id = ?").params(line(order, fries))
+                .query(Long.class).single()).isEqualTo(2);
+    }
+
+    @Test
+    void discountOnFullyVoidedLineRefused() {
+        UUID[] o = order(1);
+        voided(patToken, o[0], line(o[0], fries), qty(1));
+        UUID half = UUID.fromString(json(a.call("POST", "/admin/discounts", obj().put("name", "Half fries").put("kind", "PCT")
+                .put("pctPpm", 500_000).put("appliesTo", "ITEM").put("ownerScopeKind", "LOCATION").put("ownerScopeId", east.toString())
+                .toString(), owner)).get("id").asString());
+        HttpResponse<String> r = a.send("POST", "/device/orders/" + o[0] + "/discounts", obj().put("discountId", half.toString())
+                .put("lineId", line(o[0], fries).toString()).toString(), null, null, pos.token(), Map.of("X-Staff-Token", patToken));
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(409);
+    }
+
+    @Test
+    void offlineVoidAuditKeepsDeviceTimeAndClientId() {
+        UUID[] o = order(2);
+        UUID client = UUID.randomUUID();
+        java.time.Instant at = java.time.Instant.now().minusSeconds(60);
+        HttpResponse<String> r = offline(o[0], line(o[0], fries), client, pat, 1, at);
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(201);
+        String after = a.db.sql("select after::text from audit_event where action = 'LINE_VOIDED' and entity_id = ?")
+                .params(UUID.fromString(json(r).get("id").asString())).query(String.class).single();
+        assertThat(after).contains(client.toString()).contains("voidedAt");
+    }
+
     // ------------------------------------------------------------------ B13c offline (device token alone)
 
     private HttpResponse<String> offline(UUID order, UUID line, UUID clientId, UUID employee, int qty, java.time.Instant at) {

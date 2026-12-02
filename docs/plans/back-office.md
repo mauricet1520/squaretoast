@@ -938,3 +938,23 @@ Why: today an order is placed and committed whole, and nothing can take a line b
 - B13a line void: `VoidIT`: `needsStaffSession`, `voidBeforeSendNeedsNoApprover`, `voidAfterKitchenSendNeedsApprover`, `wrongApproverPinSharesTheB12Lock`, `cannotVoidMoreThanLiveQty`, `unfiredCourseStillCountsAsSent`, `voidRestoresInventoryAtomically`, `restockUsesCommitSnapshotNotEditedRecipe`, `guestOrderNotYetAcceptedRestocksNothing`, `madeVoidKeepsStockTaken`, `refusedOnceOrderHasPaymentOrClaim`, `voidWritesAuditWithReason`, `rowsAreNeverChangedOrDeleted`, `otherStoreOrderIs404`.
 - B13b order void and bill: `VoidIT` (same container): `orderVoidVoidsEveryLineAndChecks`, `orderVoidTakesMadePerLine`, `paymentOnVoidCheckRefused`, `billUsesLiveQtyAndRecomputesDiscounts`, `splitChecksShareVoidToTheCent`, `kdsTicketDropsVoidedLine`, `restockLifts86AndBroadcasts`.
 - B13c offline: `VoidIT`: `voidBeforeSendAppliesOffline`, `voidAfterSendRefusedOffline`, `offlineVoidRefusedOnceServerSeesFire`, `replayIsIdempotent`.
+
+### B13 as built (audit and security review 2026-12-02)
+- Built in two steps, each with its tests committed first: B13a/b (V29: line and order voids, approval, restock, live qty on bills, KDS and the guest view) and B13c (V30: offline voids). Audit fixes followed.
+- Audit fixes:
+  - a void made before a guest order is accepted lowers what the commit takes, and a line voided away is not committed at all (before, the commit took the full qty and nothing ever gave it back);
+  - restock is gathered for the whole request and applied once in ascending inventory id, as a commit takes stock, so a whole-order void and a commit cannot deadlock;
+  - an item discount on a line with nothing live left is refused with 409;
+  - an offline void's audit entry keeps the POS's `clientId` and `voidedAt`.
+- Security review: one finding at 8 (the commit stock leak above), fixed. Nothing else at 8 or above.
+- Differences from the plan:
+  - The offline endpoint is `POST /device/orders/{orderId}/lines/{lineId}/void/offline {clientId, employeeId, qty, reason, voidedAt}`. 404 means the order has not synced yet; 409 is final (no session on this POS at `voidedAt`, the course has fired, or not enough left).
+  - The order and check locks, "no money moved yet" and the approver PIN check moved from the discounts controller to a shared `OrderGuard`; the PIN lock is the same 5-in-15-minutes per approver, whatever they approve.
+  - On a sent line, someone without VOID who names no approver gets `APPROVAL_REQUIRED` (403) before "was it made?" is asked; with an approver, the answer is checked before the PIN, so a missing answer never uses up a PIN attempt.
+  - A whole-order void takes `made` (the sent lines that were made); it is required when any line was sent and may list only sent lines.
+  - A line with nothing live left drops off the bill, the KDS ticket and the guest view; a course with no live lines leaves the KDS board, and its emptied ticket is broadcast once so screens remove it.
+  - The void test's split-check setup writes both halves in one statement, as the whole-line allocation check is deferred to commit.
+- Still open:
+  - a course on a voided order can still be fired or bumped (harmless to the board, which hides VOID orders, but noisy);
+  - the offline endpoint trusts the POS's `employeeId` and `voidedAt` within a staff session on that device (as B10 and B12c do);
+  - the Android void screens and the void reports (B14, B15).

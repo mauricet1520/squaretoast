@@ -183,6 +183,12 @@ class OrderDiscountsController {
             if (!itemCovered(rule.id(), menuItem, device.locationId())) {
                 throw AdminDenied.conflict();
             }
+            long live = db.sql("""
+                    select l.qty - coalesce((select sum(v.qty) from order_line_void v where v.line_id = l.id), 0)
+                    from order_line l where l.id = ?""").params(line).query(Long.class).single();
+            if (live == 0) {
+                throw AdminDenied.conflict(); // B13: nothing is left on the line to discount
+            }
         }
 
         // the frozen value: the rule's own, or the value typed for an open rule, within its cap

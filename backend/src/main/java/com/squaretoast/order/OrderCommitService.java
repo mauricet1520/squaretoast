@@ -106,10 +106,14 @@ public class OrderCommitService {
 
     private List<Placed> lines(UUID orderId, LocationMenu menu) {
         record Line(UUID id, UUID menuItemId, int qty) {}
-        List<Line> lines = jdbc.sql("select id, menu_item_id, qty from order_line where order_id = ? order by id")
+        // B13: a void made before the commit (a guest order not yet accepted) lowers what the commit takes
+        List<Line> lines = jdbc.sql("""
+                select l.id, l.menu_item_id,
+                       l.qty - coalesce((select sum(v.qty) from order_line_void v where v.line_id = l.id), 0) as qty
+                from order_line l where l.order_id = ? order by l.id""")
                 .param(orderId)
                 .query((rs, n) -> new Line(rs.getObject("id", UUID.class), rs.getObject("menu_item_id", UUID.class), rs.getInt("qty")))
-                .list();
+                .list().stream().filter(l -> l.qty() > 0).toList();
         // Structural limits first (plan S7-6): a line priced below zero would break the check's balance.
         boolean negative = jdbc.sql("""
                 select exists (select 1 from order_line l where l.order_id = ? and l.unit_price_cents

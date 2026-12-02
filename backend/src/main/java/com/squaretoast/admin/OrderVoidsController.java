@@ -123,9 +123,9 @@ class OrderVoidsController {
             throw AdminDenied.badRequest(); // nothing is made before the kitchen sees it
         }
 
-        Set<UUID> restocked = new TreeSet<>();
-        UUID id = save(device, order, line, qty, reason, made, staff.employeeId(), approvedBy, restocked);
-        after(device, order, restocked, sent && line.course() != null ? Set.of(line.course()) : Set.of());
+        java.util.SortedMap<UUID, Long> restock = new java.util.TreeMap<>();
+        UUID id = save(device, order, line, qty, reason, made, staff.employeeId(), approvedBy, restock, Map.of());
+        after(device, order, restock, sent && line.course() != null ? Set.of(line.course()) : Set.of());
         return ResponseEntity.created(URI.create("/api/v1/device/orders/" + orderId + "/lines/" + lineId + "/voids/" + id))
                 .body(new Voided(id));
     }
@@ -183,11 +183,11 @@ class OrderVoidsController {
         if (line == null || qty > line.live() || sent(line)) {
             throw AdminDenied.conflict(); // a sent line needs a manager's PIN, which cannot be checked offline
         }
-        Set<UUID> restocked = new TreeSet<>();
-        UUID id = save(device, order, line, qty, reason, false, person, null, restocked);
+        java.util.SortedMap<UUID, Long> restock = new java.util.TreeMap<>();
+        UUID id = save(device, order, line, qty, reason, false, person, null, restock, Map.of("clientId", client, "voidedAt", at));
         db.sql("insert into offline_order_line_void(device_id, client_id, hash, order_line_void_id) values (?, ?, ?, ?)")
                 .params(device.deviceId(), client, hash, id).update();
-        after(device, order, restocked, Set.of());
+        after(device, order, restock, Set.of());
         return ResponseEntity.created(URI.create("/api/v1/device/orders/" + orderId + "/lines/" + lineId + "/voids/" + id))
                 .body(new Voided(id));
     }
@@ -245,10 +245,10 @@ class OrderVoidsController {
             throw AdminDenied.badRequest();
         }
 
-        Set<UUID> restocked = new TreeSet<>();
+        java.util.SortedMap<UUID, Long> restock = new java.util.TreeMap<>();
         for (LiveLine l : lines) {
             boolean sent = sentLines.contains(l.id());
-            save(device, order, l, l.live(), reason, made.contains(l.id()), staff.employeeId(), sent ? approvedBy : null, restocked);
+            save(device, order, l, l.live(), reason, made.contains(l.id()), staff.employeeId(), sent ? approvedBy : null, restock, Map.of());
         }
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("reason", reason);
@@ -256,7 +256,7 @@ class OrderVoidsController {
         after.put("approvedBy", approvedBy);
         audit.record(new AuditLog.Entry(order.merchant(), device.locationId(), AuditLog.Actor.employee(staff.employeeId()), null,
                 "ORDER_VOIDED", "orders", order.id(), null, after));
-        after(device, order, restocked, sentCourses);
+        after(device, order, restock, sentCourses);
         return ResponseEntity.noContent().build();
     }
 
@@ -296,29 +296,22 @@ class OrderVoidsController {
                 .params(course).query(Long.class).single() > 0;
     }
 
-    /** Stores one void row, restocks what was not made (committed orders only), audits it; returns the row's id. */
+    /**
+     * Stores one void row, adds what was not made to {@code restock} (committed orders only; applied once, in ascending
+     * inventory id, by {@link #after}), audits it; returns the row's id.
+     */
     private UUID save(DevicePrincipal device, OrderGuard.Order order, LiveLine line, int qty, String reason, boolean made,
-                      UUID voidedBy, @Nullable UUID approvedBy, Set<UUID> restocked) {
+                      UUID voidedBy, @Nullable UUID approvedBy, java.util.SortedMap<UUID, Long> restock, Map<String, Object> extra) {
         UUID id = UUID.randomUUID();
         db.sql("""
                 insert into order_line_void(id, order_id, line_id, qty, reason, was_made, voided_by, approved_by)
                 values (?, ?, ?, ?, ?, ?, ?, ?)""")
                 .params(java.util.Arrays.asList(id, order.id(), line.id(), qty, reason, made, voidedBy, approvedBy)).update();
         if (!made && order.status().equals("COMMITTED")) {
-            // only stock the commit took comes back, from its snapshot, in ascending inventory id like a commit
-            record Took(UUID item, long perUnit) {}
-            List<Took> took = db.sql("""
-                    select inventory_item_id, qty_per_unit from order_line_consumption where line_id = ? order by inventory_item_id""")
-                    .params(line.id()).query((rs, n) -> new Took(rs.getObject(1, UUID.class), rs.getLong(2))).list();
-            for (Took t : took) {
-                int updated = db.sql("""
-                        update inventory_item set on_hand = on_hand + ?, version = version + 1
-                        where id = ? and location_id = ? and tracked""")
-                        .params(t.perUnit() * qty, t.item(), device.locationId()).update();
-                if (updated > 0) {
-                    restocked.add(t.item());
-                }
-            }
+            // only stock the commit took comes back, from its snapshot
+            db.sql("select inventory_item_id, qty_per_unit from order_line_consumption where line_id = ?").params(line.id())
+                    .query((rs, n) -> restock.merge(rs.getObject(1, UUID.class), Math.multiplyExact(rs.getLong(2), (long) qty), Math::addExact))
+                    .list();
         }
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("orderId", order.id());
@@ -328,6 +321,7 @@ class OrderVoidsController {
         after.put("reason", reason);
         after.put("wasMade", made);
         after.put("approvedBy", approvedBy);
+        after.putAll(extra);
         audit.record(new AuditLog.Entry(order.merchant(), device.locationId(), AuditLog.Actor.employee(voidedBy), null,
                 "LINE_VOIDED", "order_line_void", id, null, after));
         return id;
@@ -342,10 +336,23 @@ class OrderVoidsController {
         db.sql("update guest_check set status = 'VOID' where order_id = ? and status = 'OPEN'").params(orderId).update();
     }
 
-    /** Broadcasts restocked stock (lifting any 86) and the changed kitchen tickets; an emptied ticket goes out empty. */
-    private void after(DevicePrincipal device, OrderGuard.Order order, Set<UUID> restocked, Set<UUID> courses) {
+    /**
+     * Restocks in ascending inventory id, as a commit takes stock, so two of them never wait on each other; then
+     * broadcasts the stock (lifting any 86) and the changed kitchen tickets (an emptied ticket goes out empty).
+     */
+    private void after(DevicePrincipal device, OrderGuard.Order order, java.util.SortedMap<UUID, Long> restock, Set<UUID> courses) {
         markVoidIfEmpty(order.id());
         UUID location = device.locationId();
+        Set<UUID> restocked = new TreeSet<>();
+        for (Map.Entry<UUID, Long> r : restock.entrySet()) {
+            int updated = db.sql("""
+                    update inventory_item set on_hand = on_hand + ?, version = version + 1
+                    where id = ? and location_id = ? and tracked""")
+                    .params(r.getValue(), r.getKey(), location).update();
+            if (updated > 0) {
+                restocked.add(r.getKey());
+            }
+        }
         if (!restocked.isEmpty()) {
             Set<UUID> changed = Set.copyOf(restocked);
             realtime.publish(location, AvailabilityEvents.TOPIC,

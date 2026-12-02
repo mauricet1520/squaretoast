@@ -130,6 +130,68 @@ class OrderVoidsController {
                 .body(new Voided(id));
     }
 
+    record OfflineRequest(@Nullable UUID clientId, @Nullable UUID employeeId, @Nullable Integer qty, @Nullable String reason,
+                          java.time.@Nullable Instant voidedAt) {}
+
+    /**
+     * B13c: a void the POS made offline, before the kitchen send, sent later on the device token alone. Only for someone
+     * signed in on this POS at {@code voidedAt}. Once the server has seen the course fire (it may have synced first),
+     * the void is refused with 409 and the POS asks for a manager. Replays of the same {@code clientId} give the same
+     * answer; other content under that id is 409. 404 while the order has not synced.
+     */
+    @PostMapping(path = "/device/orders/{orderId}/lines/{lineId}/void/offline", version = "1")
+    @Transactional
+    ResponseEntity<Voided> offline(@RequestAttribute(DevicePrincipal.ATTRIBUTE) DevicePrincipal device, @PathVariable UUID orderId,
+                                   @PathVariable UUID lineId, @RequestBody OfflineRequest body) {
+        UUID client = body.clientId();
+        UUID person = body.employeeId();
+        Integer qty = body.qty();
+        java.time.Instant at = body.voidedAt();
+        if (client == null || person == null || qty == null || qty < 1 || at == null) {
+            throw AdminDenied.badRequest();
+        }
+        String reason = CatalogItemsController.text(body.reason(), MAX_REASON);
+        OrderGuard.Order order = guard.lockOrder(orderId, device.locationId());
+        String hash = java.util.HexFormat.of().formatHex(StaffSessions.sha256(String.join("|", "VOID", orderId.toString(),
+                lineId.toString(), person.toString(), qty.toString(), reason, at.toString())));
+        record Prior(String hash, UUID id) {}
+        Prior prior = db.sql("select hash, order_line_void_id from offline_order_line_void where device_id = ? and client_id = ?")
+                .params(device.deviceId(), client).query((rs, n) -> new Prior(rs.getString(1), rs.getObject(2, UUID.class)))
+                .optional().orElse(null);
+        if (prior != null) {
+            if (!prior.hash().equals(hash)) {
+                throw AdminDenied.conflict();
+            }
+            return ResponseEntity.created(URI.create("/api/v1/device/orders/" + orderId + "/lines/" + lineId + "/voids/" + prior.id()))
+                    .body(new Voided(prior.id()));
+        }
+        if (db.sql("select count(*) from order_line where id = ? and order_id = ?").params(lineId, orderId)
+                .query(Long.class).single() == 0) {
+            throw AdminDenied.notFound();
+        }
+        boolean hadSession = db.sql("""
+                select count(*) from staff_session s
+                where s.employee_id = ? and s.device_id = ? and s.location_id = ?
+                  and ? between s.created_at - interval '5 minutes' and least(s.revoked_at, s.expires_at) + interval '5 minutes'""")
+                .params(person, device.deviceId(), device.locationId(), java.sql.Timestamp.from(at)).query(Long.class).single() > 0;
+        if (!hadSession) {
+            throw AdminDenied.conflict(); // final: the outbox drops it
+        }
+        requireOpen(order);
+        guard.requireNoPayment(orderId);
+        LiveLine line = live(orderId).stream().filter(l -> l.id().equals(lineId)).findFirst().orElse(null);
+        if (line == null || qty > line.live() || sent(line)) {
+            throw AdminDenied.conflict(); // a sent line needs a manager's PIN, which cannot be checked offline
+        }
+        Set<UUID> restocked = new TreeSet<>();
+        UUID id = save(device, order, line, qty, reason, false, person, null, restocked);
+        db.sql("insert into offline_order_line_void(device_id, client_id, hash, order_line_void_id) values (?, ?, ?, ?)")
+                .params(device.deviceId(), client, hash, id).update();
+        after(device, order, restocked, Set.of());
+        return ResponseEntity.created(URI.create("/api/v1/device/orders/" + orderId + "/lines/" + lineId + "/voids/" + id))
+                .body(new Voided(id));
+    }
+
     /**
      * Voids every live line. {@code made} names the sent lines that were made; it is required when any line was sent,
      * and may list only sent lines.

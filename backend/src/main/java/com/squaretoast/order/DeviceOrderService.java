@@ -176,6 +176,10 @@ public class DeviceOrderService {
         if (!row.order().equals(orderId)) {
             throw new OrderRejected("INVALID_MUTATION");
         }
+        // read after the course lock, in its own statement, so a void that just committed is seen
+        if ("VOID".equals(db.sql("select status from orders where id = ?").params(orderId).query(String.class).single())) {
+            throw new OrderRejected("ORDER_VOIDED");
+        }
         CourseState current = fromDb(row.state());
         if (current != expectedFrom) {
             throw new OrderRejected("STALE_STATE");

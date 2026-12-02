@@ -49,7 +49,7 @@ class KdsController {
         private static final long serialVersionUID = 1L;
     }
 
-    private static final Set<String> CONFLICTS = Set.of("STALE_STATE", "ILLEGAL_TRANSITION");
+    private static final Set<String> CONFLICTS = Set.of("STALE_STATE", "ILLEGAL_TRANSITION", "ORDER_VOIDED");
 
     private final KdsTickets tickets;
     private final DeviceOrderService orders;

@@ -954,7 +954,7 @@ Why: today an order is placed and committed whole, and nothing can take a line b
   - A whole-order void takes `made` (the sent lines that were made); it is required when any line was sent and may list only sent lines.
   - A line with nothing live left drops off the bill, the KDS ticket and the guest view; a course with no live lines leaves the KDS board, and its emptied ticket is broadcast once so screens remove it.
   - The void test's split-check setup writes both halves in one statement, as the whole-line allocation check is deferred to commit.
+  - A course on a VOID order cannot change state: KDS gets 409 `ORDER_VOIDED`, and a POS sync is refused with the same reason (`courseOnVoidedOrderCannotFire`).
 - Still open:
-  - a course on a voided order can still be fired or bumped (harmless to the board, which hides VOID orders, but noisy);
   - the offline endpoint trusts the POS's `employeeId` and `voidedAt` within a staff session on that device (as B10 and B12c do);
   - the Android void screens and the void reports (B14, B15).

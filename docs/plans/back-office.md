@@ -958,3 +958,53 @@ Why: today an order is placed and committed whole, and nothing can take a line b
 - Still open:
   - the offline endpoint trusts the POS's `employeeId` and `voidedAt` within a staff session on that device (as B10 and B12c do);
   - the Android void screens and the void reports (B14, B15).
+
+## 20. B14 sales summary and rollup (DRAFT, not approved)
+
+Why: B12 and B13 now record discounts, comps and voids, but an owner still cannot see what a store sold yesterday. Toast and Square both lead with a sales summary: gross, discounts, comps, voids, net, tax, tips, by day and across stores [T13][S4]. Square puts restaurant reports behind a paid plan [S4]; ours are free. B14 is the first report and sets the rules B15–B18 reuse: business date, scope, rollup and money math.
+
+- **What exists today (checked in the code):**
+  - Orders go `OPEN` (guest QR waiting) → `COMMITTED` → `VOID`. Nothing sets `CLOSED`, and nothing sets a check to `PAID`; "paid" is only the sum of payments.
+  - `orders.sold_on` is the POS's local sale date (null for guest orders and old rows, which use the local date of `opened_at`). `CheckBalance` and the tip pools already use `coalesce(sold_on, local date of opened_at)`.
+  - `CheckBalance.owed()` (package-private in `payment`) does the bill math per check: live quantities, discounts and comps worked out again after voids (domain `DiscountCalculator`), service charges, tax (domain `TaxEngine`). It costs about 10 queries per check, and a part of a line no check has claimed yet belongs to no check, so summing checks can miss money.
+  - `payment.amount_cents` **includes** the tip (`tip_cents` is the tip part). A payment points at `check_id` or, for an offline claim, `claim_check_id` (exactly one). `REFUNDED` exists but nothing sets it; tip refunds live only in `tip_pool_refund` (B11c).
+  - An order voided while still `OPEN` (a guest order never accepted) also becomes `VOID`, with `committed_at` null.
+  - The `seat` table exists, but lines need not name a seat, so seat counts are unreliable.
+  - `location.currency` is per store. `AdminAccess.requireAtLocation` gives 404 for another merchant's store and 403 for a missing permission.
+  - No migration numbers are free for the back office (V29–V30 used; V31–V37 belong to kds-ops), so B14 must need none.
+- **Endpoint:** `GET /api/v1/admin/reports/sales?locations=a,b&from=2026-12-01&to=2026-12-07`
+  - Admin session only. Every listed store is checked with `requireAtLocation(REPORTS_SALES)` before anything is read: another merchant's store is 404, a store without the permission is 403 for the whole request (never quietly filtered).
+  - `from`/`to` are business dates, both included, at most 92 days.
+  - Returns one row per store per day, one total per store, and a rollup total.
+- **Business date:** `coalesce(sold_on, local date of opened_at)` in each store's own time zone, the same rule as tax and tip pools. No late-night cutoff hour in v1 (a 1 a.m. sale belongs to the new day), as today's tax already does.
+- **Which orders count:** orders that were accepted (`committed_at is not null`), whether now `COMMITTED` or `VOID`. A guest order never accepted is not a sale, even once voided. A fully voided order adds the same cents to gross and to voids, so its net is 0.
+- **Bill math, shared not copied:** a new public `payment.OrderTotals` works out one order's subtotal, discounts, comps, service charges and tax on the **whole order** (so unclaimed parts of split lines still count), with the same domain `DiscountCalculator` and `TaxEngine` calls `CheckBalance` makes. `CheckBalance` is changed to take its order-level figures from `OrderTotals` and then split them, so the report and the bill cannot drift. It loads all orders in the range in a few batched queries (lines with summed options, voids, discounts, charges, tax rules), never one query per check or line.
+- **The numbers (all `long` cents, per store per day):**
+  - `gross` = every line's ordered quantity × (unit price + its options' deltas, summed in a subquery so the join does not multiply), before voids and discounts.
+  - `voids` = voided quantity × the same unit price. `voidsMade` is the part that was cooked (waste), shown apart.
+  - `discounts`, `comps`, `serviceCharges` and `tax` come from `OrderTotals`, which works on live quantities after voids.
+  - `net = gross − voids − discounts − comps` (Square's definition [S4]). Tax, service charges and tips are not in net.
+  - Payments are joined by `coalesce(check_id, claim_check_id)`. `SUCCEEDED` only: `collected` = sum of `amount_cents`, split into `tips` (`tip_cents`) and `tendered` (`amount_cents − tip_cents`), by method (card present, QR, cash, offline reader). `pendingClaims` = `PENDING`/`REQUIRES_ACTION` payments with a `claim_check_id`, shown apart. `REFUNDED` is left out, and tips are not lowered by `tip_pool_refund` (B16/B13r).
+  - `orders` and `avgOrder = net ÷ orders` (rounded half up to the cent, 0 when no orders). No guest count in v1 (seats are optional on lines).
+- **Rollup:** stores are added together only when they share a currency. A request that mixes currencies returns per-store results and one rollup per currency, never a converted total.
+- **Speed:** worked out when asked, from the order tables (no stored read model, so no migration), with the batched loads above. If a 92-day, many-store request proves slow, a nightly read model comes later with its own migration number.
+- **Audit:** reading a report is not audited (it changes nothing); the admin request log already has it.
+- **Tests (`SalesReportIT`, RED first):**
+  - `netEqualsGrossMinusDiscountsCompsVoids`: an order with a discount, a comp, a void before send and a made void after send.
+  - `matchesCheckBalanceToTheCent`: a fully split order with a percentage discount and a service charge; the report's tax and discounts equal the two checks' `owed()` summed.
+  - `unclaimedSplitPartStillCounts`: a line only half claimed by a check still reports its whole amount and tax.
+  - `rejectedGuestOrderIsNotASale`: a guest order voided before acceptance is in neither gross nor voids.
+  - The existing `CheckPaymentIT`, `VoidIT` and discount tests must stay green after `CheckBalance` moves onto `OrderTotals`.
+  - `businessDateIsSoldOnNotUtcDate`: a 11:30 p.m. Pacific sale lands on that local date, not the UTC next day; a guest order with no `sold_on` uses its local `opened_at` date.
+  - `openGuestOrderIsNotASale`, `fullyVoidedOrderNetsToZero` (an accepted order).
+  - `tipsAndCollectedBySucceededPaymentsOnly`: failed and canceled payments are left out; the tip is part of `collected`, not `tendered`; an offline claim's payment is found through `claim_check_id`.
+  - `rollupAcrossLocationsSameCurrencyOnly`.
+  - `locationOutsideScopeIs403NotFiltered`, `otherMerchantLocationIs404`, `rangeOver92DaysIs400`.
+- **Not in B14:** CSV export (B18), PMIX and the void and discount detail lists (B15), labor and tips by person (B16), card and platform fees and payouts (B17), refunds (B13r), a late-night cutoff hour, hourly breakdowns, the admin web screens (B19).
+
+**Defaults for the owner to approve:**
+1. Net = gross − voids − discounts − comps; voids are shown in gross and taken off, like the B13 plan said.
+2. Business date is the local calendar date of the sale; no late-night cutoff hour in v1.
+3. Worked out when asked (no stored report tables), up to 92 days per request.
+4. 403 for the whole request if any listed store is outside the person's reach.
+5. Stores with different currencies are never added together.

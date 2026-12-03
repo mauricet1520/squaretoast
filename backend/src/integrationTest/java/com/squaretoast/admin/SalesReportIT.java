@@ -352,8 +352,8 @@ class SalesReportIT {
 
     @Test
     void rangeOver92DaysIs400() {
-        assertThat(report(owner, "2026-01-01", "2026-04-02", east).statusCode()).as("93 days").isEqualTo(400);
-        assertThat(report(owner, "2026-01-01", "2026-04-01", east).statusCode()).as("91 days").isEqualTo(200);
+        assertThat(report(owner, "2026-01-01", "2026-04-03", east).statusCode()).as("93 days").isEqualTo(400);
+        assertThat(report(owner, "2026-01-01", "2026-04-02", east).statusCode()).as("92 days").isEqualTo(200);
         assertThat(report(owner, "2026-11-21", "2026-11-20", east).statusCode()).as("backwards").isEqualTo(400);
         assertThat(a.call("GET", "/admin/reports/sales?from=" + DAY + "&to=" + DAY, null, owner).statusCode())
                 .as("no store").isEqualTo(400);

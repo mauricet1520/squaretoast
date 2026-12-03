@@ -381,7 +381,7 @@ class SalesReportIT {
         JsonNode rollups = body.get("rollups");
         assertThat(rollups).hasSize(2);
         JsonNode usd = rollups.get(0).get("currency").asString().equals("USD") ? rollups.get(0) : rollups.get(1);
-        JsonNode cad = usd == rollups.get(0) ? rollups.get(1) : rollups.get(0);
+        JsonNode cad = rollups.get(0).get("currency").asString().equals("USD") ? rollups.get(1) : rollups.get(0);
         assertThat(usd.get("currency").asString()).isEqualTo("USD");
         assertThat(cents(usd.get("total"), "grossCents")).isEqualTo(2000 + 3000);
         assertThat(cents(usd.get("total"), "orders")).isEqualTo(2);

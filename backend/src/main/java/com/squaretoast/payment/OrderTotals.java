@@ -166,7 +166,8 @@ public class OrderTotals {
         }
 
         // every check that holds any line, in check-id order, then the part no check has claimed
-        TreeMap<UUID, Holder> checks = new TreeMap<>();
+        // the database order (unsigned bytes, as the text sorts), not UUID.compareTo, so the odd cent lands where it always has
+        TreeMap<UUID, Holder> checks = new TreeMap<>(java.util.Comparator.comparing(UUID::toString));
         for (LineRow line : lines) {
             for (Allocation a : allocations.getOrDefault(line.id(), List.of())) {
                 checks.computeIfAbsent(a.check(), Holder::new);

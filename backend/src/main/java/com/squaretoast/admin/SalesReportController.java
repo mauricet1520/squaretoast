@@ -97,7 +97,7 @@ class SalesReportController {
             out.put("tenderedCents", tendered);
             out.put("tipsCents", tips);
             out.put("collectedCents", tendered + tips);
-            out.put("collectedByMethod", Map.copyOf(byMethod));
+            out.put("collectedByMethod", java.util.Collections.unmodifiableMap(new TreeMap<>(byMethod)));
             out.put("pendingClaimsCents", pendingClaims);
             out.put("orders", orders);
             out.put("avgOrderCents", orders == 0 ? 0
@@ -138,17 +138,6 @@ class SalesReportController {
             places.put(p.id(), p);
         }
 
-        // only orders a store accepted; a guest order never accepted is not a sale, even once voided
-        List<Sold> sold = db.sql("""
-                select o.id, o.location_id, coalesce(o.sold_on, cast(o.opened_at at time zone l.timezone as date)) as day
-                from orders o join location l on l.id = o.location_id
-                where o.location_id = any(?::uuid[]) and o.committed_at is not null
-                  and coalesce(o.sold_on, cast(o.opened_at at time zone l.timezone as date)) between ? and ?""")
-                .params(array(stores), start, end)
-                .query((rs, n) -> new Sold(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
-                        rs.getDate(3).toLocalDate()))
-                .list();
-
         Map<UUID, Map<LocalDate, Figures>> byStore = new HashMap<>();
         for (UUID store : stores) {
             Map<LocalDate, Figures> days = new TreeMap<>();
@@ -156,37 +145,8 @@ class SalesReportController {
                 days.put(d, new Figures());
             }
             byStore.put(store, days);
-        }
-        for (int i = 0; i < sold.size(); i += BATCH) {
-            List<Sold> batch = sold.subList(i, Math.min(sold.size(), i + BATCH));
-            List<UUID> ids = batch.stream().map(Sold::order).toList();
-            Map<UUID, Lines> lines = lines(ids);
-            Map<UUID, OrderTotals.Totals> bills = totals.of(ids);
-            Map<UUID, List<Paid>> paid = payments(ids);
-            for (Sold s : batch) {
-                Figures f = java.util.Objects.requireNonNull(java.util.Objects.requireNonNull(byStore.get(s.location())).get(s.day()));
-                Lines l = lines.getOrDefault(s.order(), new Lines(0, 0, 0));
-                OrderTotals.Totals bill = bills.get(s.order());
-                f.orders++;
-                f.gross += l.gross();
-                f.voids += l.voids();
-                f.voidsMade += l.voidsMade();
-                if (bill != null) {
-                    f.discounts += bill.discounts();
-                    f.comps += bill.comps();
-                    f.serviceCharges += bill.serviceCharges();
-                    f.tax += bill.tax();
-                }
-                for (Paid p : paid.getOrDefault(s.order(), List.of())) {
-                    if (p.status().equals("SUCCEEDED")) {
-                        f.tendered += p.amount() - p.tip();
-                        f.tips += p.tip();
-                        f.byMethod.merge(p.method(), p.amount(), Long::sum);
-                    } else if (p.claim()) {
-                        f.pendingClaims += p.amount();
-                    }
-                }
-            }
+            // one store at a time, so only one store's orders are held in memory at once
+            add(days, store, start, end);
         }
 
         List<Store> out = new ArrayList<>();
@@ -208,6 +168,53 @@ class SalesReportController {
         List<Rollup> rollups = new ArrayList<>();
         perCurrency.forEach((currency, f) -> rollups.add(new Rollup(currency, f.view(null))));
         return new Report(start.toString(), end.toString(), out, rollups);
+    }
+
+
+    /** Adds one store's accepted orders to its days. A guest order never accepted is not a sale, even once voided. */
+    private void add(Map<LocalDate, Figures> days, UUID store, LocalDate start, LocalDate end) {
+        List<Sold> sold = db.sql("""
+                select o.id, o.location_id, coalesce(o.sold_on, cast(o.opened_at at time zone l.timezone as date)) as day
+                from orders o join location l on l.id = o.location_id
+                where o.location_id = ? and o.committed_at is not null
+                  and coalesce(o.sold_on, cast(o.opened_at at time zone l.timezone as date)) between ? and ?""")
+                .params(store, start, end)
+                .query((rs, n) -> new Sold(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
+                        rs.getDate(3).toLocalDate()))
+                .list();
+        for (int i = 0; i < sold.size(); i += BATCH) {
+            List<Sold> batch = sold.subList(i, Math.min(sold.size(), i + BATCH));
+            List<UUID> ids = batch.stream().map(Sold::order).toList();
+            Map<UUID, Lines> lines = lines(ids);
+            Map<UUID, OrderTotals.Totals> bills = totals.of(ids);
+            Map<UUID, List<Paid>> paid = payments(ids);
+            for (Sold s : batch) {
+                Figures f = java.util.Objects.requireNonNull(days.get(s.day()));
+                Lines l = lines.getOrDefault(s.order(), new Lines(0, 0, 0));
+                OrderTotals.Totals bill = bills.get(s.order());
+                if (bill == null) {
+                    // every counted order has a bill; a missing one would understate net and tax, so fail loudly
+                    throw new IllegalStateException("no totals for order " + s.order());
+                }
+                f.orders++;
+                f.gross += l.gross();
+                f.voids += l.voids();
+                f.voidsMade += l.voidsMade();
+                f.discounts += bill.discounts();
+                f.comps += bill.comps();
+                f.serviceCharges += bill.serviceCharges();
+                f.tax += bill.tax();
+                for (Paid p : paid.getOrDefault(s.order(), List.of())) {
+                    if (p.status().equals("SUCCEEDED")) {
+                        f.tendered += p.amount() - p.tip();
+                        f.tips += p.tip();
+                        f.byMethod.merge(p.method(), p.amount(), Long::sum);
+                    } else if (p.claim()) {
+                        f.pendingClaims += p.amount();
+                    }
+                }
+            }
+        }
     }
 
     /** Gross, voids and the made part of voids, each at the line's unit price with its options. */

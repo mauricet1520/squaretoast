@@ -1008,3 +1008,12 @@ Why: B12 and B13 now record discounts, comps and voids, but an owner still canno
 3. Worked out when asked (no stored report tables), up to 92 days per request.
 4. 403 for the whole request if any listed store is outside the person's reach.
 5. Stores with different currencies are never added together.
+
+### B14 as built (audit and security review 2026-12-02)
+
+- `payment.OrderTotals` now holds the bill math for whole orders: every check that holds a line (in the database's check-id order, so the odd cent lands where it always did) and the part no check has claimed. `CheckBalance` reads its check's part and adds payments. The report adds up every part, so the two always agree.
+- Fixed on the way (found by the RED tests): a service charge was split two ways per check, so two equal checks could both take the odd cent and overcharge by 1 cent. It is now split once across all holders (`splitChecksShareServiceChargeExactly`).
+- The report reads one store at a time, in batches of 500 orders, so a 200-store, 92-day request never holds every order at once. A counted order with no totals fails loudly instead of being counted as zero.
+- `collectedByMethod` keys come out in a stable order.
+- Tests: `SalesReportIT` (13). Full suite: 492 tests, 0 failed.
+- Still open: authorization runs about 2 queries per listed store (up to 200 stores); fine for now, fetch grants once if it shows up.

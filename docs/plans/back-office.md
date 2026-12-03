@@ -959,7 +959,7 @@ Why: today an order is placed and committed whole, and nothing can take a line b
   - the offline endpoint trusts the POS's `employeeId` and `voidedAt` within a staff session on that device (as B10 and B12c do);
   - the Android void screens and the void reports (B14, B15).
 
-## 20. B14 sales summary and rollup (DRAFT, not approved)
+## 20. B14 sales summary and rollup (approved by the owner 2026-12-02 with the drafted defaults)
 
 Why: B12 and B13 now record discounts, comps and voids, but an owner still cannot see what a store sold yesterday. Toast and Square both lead with a sales summary: gross, discounts, comps, voids, net, tax, tips, by day and across stores [T13][S4]. Square puts restaurant reports behind a paid plan [S4]; ours are free. B14 is the first report and sets the rules B15–B18 reuse: business date, scope, rollup and money math.
 

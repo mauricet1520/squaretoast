@@ -5,8 +5,10 @@ import com.squaretoast.domain.menu.MenuItem;
 import com.squaretoast.domain.menu.ModifierOption;
 import com.squaretoast.menu.LocationMenu;
 import com.squaretoast.menu.MenuRepository;
+import com.squaretoast.menu.StoreMenus;
 import com.squaretoast.realtime.RealtimePublisher;
 import com.squaretoast.realtime.Topics;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -42,10 +44,17 @@ class GuestOrders {
     static final class Refused extends RuntimeException {
         private static final long serialVersionUID = 1L;
         final String code;
+        final @Nullable UUID itemId;
 
         Refused(String code) {
+            this(code, null);
+        }
+
+        /** B8: {@code ITEM_CLOSED} names the item whose menu is not open on QR now. */
+        Refused(String code, @Nullable UUID itemId) {
             super(code, null, false, false);
             this.code = code;
+            this.itemId = itemId;
         }
     }
 
@@ -74,8 +83,10 @@ class GuestOrders {
     private final JdbcClient db;
     private final MenuRepository menus;
     private final RealtimePublisher realtime;
+    private final StoreMenus storeMenus;
 
-    GuestOrders(JdbcClient db, MenuRepository menus, RealtimePublisher realtime) {
+    GuestOrders(JdbcClient db, MenuRepository menus, RealtimePublisher realtime, StoreMenus storeMenus) {
+        this.storeMenus = storeMenus;
         this.db = db;
         this.menus = menus;
         this.realtime = realtime;
@@ -169,6 +180,7 @@ class GuestOrders {
         if (request.isEmpty() || request.size() > MAX_LINES) {
             throw new Refused("INVALID_ORDER");
         }
+        StoreMenus.Snapshot open = storeMenus.load(location, StoreMenus.QR, Instant.now()); // B8: checked at commit, like 86
         List<Priced> priced = new ArrayList<>();
         for (LineRequest r : request) {
             UUID itemId = r.menuItemId();
@@ -185,6 +197,9 @@ class GuestOrders {
                     .query((rs, n) -> new Item(rs.getObject("id", UUID.class), rs.getLong("price_cents"),
                             rs.getString("tax_category"), rs.getString("temp"), rs.getString("name"), rs.getInt("default_course")))
                     .optional().orElseThrow(() -> new Refused("INVALID_ORDER"));
+            if (!open.open(item.id())) {
+                throw new Refused("ITEM_CLOSED", item.id());
+            }
             List<Option> options = new ArrayList<>();
             for (UUID id : optionIds) {
                 options.add(db.sql("""

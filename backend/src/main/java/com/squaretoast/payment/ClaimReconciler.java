@@ -52,7 +52,7 @@ public class ClaimReconciler {
         long total;
         try {
             CheckBalance.Owed owed = balance.owed(check, location, NO_KEY);
-            total = owed.subtotal().plus(owed.serviceCharges()).plus(owed.tax()).cents();
+            total = owed.total().cents();
         } catch (MissingTaxRuleException e) {
             total = -1; // the server cannot price this check today: it cannot match, and the payment must still settle
         }

@@ -252,6 +252,28 @@ class SalesReportIT {
     }
 
     @Test
+    void oddCentGoesToTheLowerCheckIdAsTheDatabaseSortsIt() {
+        UUID[] o = order(1, 1);
+        String tail = UUID.randomUUID().toString().substring(8);
+        // Postgres sorts 7fffffff... before 80000000...; Java's UUID.compareTo (signed) sorts them the other way
+        UUID low = UUID.fromString("7fffffff" + tail);
+        UUID high = UUID.fromString("80000000" + tail);
+        for (UUID check : List.of(low, high)) {
+            a.db.sql("insert into guest_check(id, order_id, label) values (?, ?, 'Split')").params(check, o[0]).update();
+        }
+        for (UUID item : List.of(fries, burger)) {
+            a.db.sql("""
+                    with half as (update check_allocation set check_id = ?, numerator = 1, denominator = 2 where order_line_id = ? returning 1)
+                    insert into check_allocation(check_id, order_line_id, numerator, denominator) select ?, ?, 1, 2 from half""")
+                    .params(low, line(o[0], item), high, line(o[0], item)).update();
+        }
+        a.db.sql("insert into service_charge(id, order_id, kind, amount_cents, taxable) values (?, ?, 'DELIVERY_FEE', 301, false)")
+                .params(UUID.randomUUID(), o[0]).update();
+        assertThat(bill(low).get("serviceChargeCents").asLong()).isEqualTo(151);
+        assertThat(bill(high).get("serviceChargeCents").asLong()).isEqualTo(150);
+    }
+
+    @Test
     void unclaimedSplitPartStillCounts() {
         UUID[] o = order(1, 1);
         // the burger is on no check yet

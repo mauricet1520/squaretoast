@@ -2,7 +2,9 @@ package com.squaretoast.admin;
 
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
@@ -26,10 +28,18 @@ class AdminSessionController {
 
     record LoginResponse(UUID userId, UUID merchantId, String csrfToken, boolean mfaRequired, boolean mfaEnrolled) {}
 
-    private final AdminSessions sessions;
+    /** B19: the grants let the admin web hide what the user cannot use; every call is still checked server-side. */
+    record GrantView(ScopeKind scopeKind, UUID scopeId, Set<Permission> permissions) {}
 
-    AdminSessionController(AdminSessions sessions) {
+    record MeView(UUID userId, UUID merchantId, String email, String displayName, boolean pending, boolean mfaEnrolled,
+                  List<GrantView> grants) {}
+
+    private final AdminSessions sessions;
+    private final AdminAccess access;
+
+    AdminSessionController(AdminSessions sessions, AdminAccess access) {
         this.sessions = sessions;
+        this.access = access;
     }
 
     @PostMapping(path = "/admin/session", version = "1")
@@ -46,8 +56,12 @@ class AdminSessionController {
     }
 
     @GetMapping(path = "/admin/session", version = "1")
-    AdminSessions.Me me(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin) {
-        return sessions.me(admin);
+    MeView me(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin) {
+        AdminSessions.Me me = sessions.me(admin);
+        // A pending (password-only) session holds nothing until the second step.
+        List<GrantView> grants = me.pending() ? List.of() : access.grants(admin.userId()).stream()
+                .map(g -> new GrantView(g.kind(), g.scopeId(), g.permissions())).toList();
+        return new MeView(me.userId(), me.merchantId(), me.email(), me.displayName(), me.pending(), me.mfaEnrolled(), grants);
     }
 
     @DeleteMapping(path = "/admin/session", version = "1")

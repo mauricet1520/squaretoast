@@ -118,3 +118,27 @@ input[type='radio'], input[type='checkbox'] { width: auto; margin-right: 8px; ac
 .chips button[aria-pressed='true'], .chips button[aria-checked='true'] { background: var(--secondary-container); color: var(--on-secondary-container); box-shadow: none; outline: 0; }
 .picker { background: var(--container-low); border-radius: 16px; padding: 16px; margin: 12px 0; }
 fieldset { border: 1px solid var(--outline-variant); border-radius: 12px; }
+
+/* Admin back office: left nav on wide screens, a wrapping top bar on phones. */
+.admin { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
+.admin-nav { display: flex; flex-direction: column; gap: 4px; padding: 16px; background: var(--container-low); border-right: 1px solid var(--outline-variant); }
+.admin-nav strong { margin-bottom: 12px; color: var(--primary); }
+.admin-nav a { padding: 10px 12px; border-radius: 999px; color: var(--on-surface); text-decoration: none; }
+.admin-nav a:hover { background: var(--container-high); }
+.admin-nav a[aria-current='page'] { background: var(--secondary-container); color: var(--on-secondary-container); font-weight: 600; }
+.admin-nav .muted { margin-top: auto; font-size: 0.85rem; }
+.admin-main { padding: 24px; max-width: 1100px; min-width: 0; }
+.admin-main table { width: 100%; border-collapse: collapse; margin: 12px 0; }
+.admin-main th, .admin-main td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--outline-variant); }
+.admin-main .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.admin-main .row { display: flex; flex-wrap: wrap; gap: 12px; }
+.admin-main .picker label { display: inline-flex; margin-right: 16px; }
+.secret, .codes code { font-family: ui-monospace, monospace; word-break: break-all; }
+.codes { columns: 2; list-style: none; padding: 0; }
+@media (max-width: 720px) {
+  .admin { grid-template-columns: 1fr; }
+  .admin-nav { flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--outline-variant); }
+  .admin-nav strong { margin: 0 8px 0 0; }
+  .admin-nav .muted { margin: 0 0 0 auto; }
+  .admin-main { padding: 16px; overflow-x: auto; }
+}

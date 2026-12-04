@@ -80,7 +80,8 @@ export class AdminApi {
     if (r.status === 429) {
       throw new RateLimited(Math.max(1, Number.parseInt(r.headers.get('Retry-After') ?? '', 10) || 1));
     }
-    if (r.status === 401 && path !== '/admin/session') {
+    // A 401 on the password step is just a wrong password; anywhere else the session is gone.
+    if (r.status === 401 && !(method === 'POST' && path === '/admin/session')) {
       this.lost();
     }
     if (!r.ok) {

@@ -133,8 +133,6 @@ fieldset { border: 1px solid var(--outline-variant); border-radius: 12px; }
 .admin-main .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .admin-main .row { display: flex; flex-wrap: wrap; gap: 12px; }
 .admin-main .picker label { display: inline-flex; margin-right: 16px; }
-.secret, .codes code { font-family: ui-monospace, monospace; word-break: break-all; }
-.codes { columns: 2; list-style: none; padding: 0; }
 @media (max-width: 720px) {
   .admin { grid-template-columns: 1fr; }
   .admin-nav { flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--outline-variant); }

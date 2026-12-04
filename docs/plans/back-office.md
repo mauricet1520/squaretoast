@@ -1057,3 +1057,10 @@ Why: B1–B14 built the whole back office as an API, but an owner has no screen 
 1. Keep the CSRF token in `sessionStorage`, so a new tab means signing in again? **Default: yes.**
 2. Is the admin desktop-first but usable on a phone, with no PWA or offline? **Default: yes.**
 3. Does B19a include English only, with copy kept in one file for later translation? **Default: yes.**
+
+### B19a as built (2026-12-04)
+- `GET /admin/session` adds `grants` (none for a pending session). The admin web lives at `/admin` in the same bundle. Caddy serves `/admin*` with `X-Frame-Options: DENY`, `frame-ancestors 'none'` and `no-store`.
+- **Changed from the plan:** the sign-in page does not do first-time MFA setup. The server lets a password-only session reach only the code step, so an account without MFA is told to ask an owner for a setup link (B1c). The setup-link page (`/admin/setup`) moves to B19b.
+- The audit found that a 401 from `GET /admin/session` after a reload left the page stuck, and that a timed-out code step could not be retried. Both now return to a fresh sign-in with a "you were signed out" note.
+- The item editor edits name and base price and shows store prices. Editing store prices, price levels and modifier groups moves to B19b.
+- Checked in a browser on the built bundle: the sign-in page renders styled with no console errors. The signed-in screens still need a run against a live backend.

@@ -31,6 +31,8 @@ export function AdminApp() {
   const [state, setState] = useState(api.state);
   const [ctx, setCtx] = useState<Omit<Ctx, 'go'> | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Remounts the sign-in form from the first step whenever a session (or a half-done sign-in) is lost.
+  const [signInKey, setSignInKey] = useState(0);
 
   const go = (to: string) => {
     window.history.pushState(null, '', to);
@@ -42,7 +44,9 @@ export function AdminApp() {
     window.addEventListener('popstate', onPop);
     api.onSignedOut = () => {
       setCtx(null);
+      setError(null);
       setState('signedOut');
+      setSignInKey((k) => k + 1);
     };
     return () => window.removeEventListener('popstate', onPop);
   }, []);
@@ -67,7 +71,7 @@ export function AdminApp() {
   }, [state, ctx]);
 
   if (state !== 'signedIn') {
-    return <SignIn onDone={() => setState('signedIn')} />;
+    return <SignIn key={signInKey} expired={signInKey > 0} onDone={() => setState('signedIn')} />;
   }
   if (ctx === null) {
     return <main class="narrow">{error ? <p class="error" role="alert">{error}</p> : <p class="muted">Loading…</p>}</main>;
@@ -75,14 +79,12 @@ export function AdminApp() {
   return <Shell ctx={{ ...ctx, go }} path={path} />;
 }
 
-function SignIn({ onDone }: { onDone: () => void }) {
-  const [step, setStep] = useState<'password' | 'mfa' | 'enroll' | 'codes'>(api.state === 'mfa' || api.state === 'enroll' ? api.state : 'password');
+function SignIn({ onDone, expired }: { onDone: () => void; expired: boolean }) {
+  const [step, setStep] = useState<'password' | 'mfa' | 'enroll'>(api.state === 'mfa' || api.state === 'enroll' ? api.state : 'password');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [recovery, setRecovery] = useState(false);
-  const [enrolling, setEnrolling] = useState<{ secret: string; otpauthUri: string } | null>(null);
-  const [codes, setCodes] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -98,17 +100,13 @@ function SignIn({ onDone }: { onDone: () => void }) {
     }
   };
 
-  useEffect(() => {
-    if (step !== 'enroll' || enrolling !== null) return;
-    void run(async () => setEnrolling(await api.request('POST', '/admin/me/mfa/enroll', {})));
-  }, [step, enrolling]);
-
   const err = error ? <p class="error" role="alert">{error}</p> : null;
 
   if (step === 'password') {
     return (
       <main class="narrow">
         <h1>Back office sign in</h1>
+        {expired && <p class="notice" role="status">You were signed out. Sign in again to continue.</p>}
         <form onSubmit={(e) => { e.preventDefault(); void run(async () => { setStep(await api.login(email, password)); setPassword(''); }); }}>
           <label>Email<input type="email" autocomplete="username" required value={email} onInput={(e) => setEmail(e.currentTarget.value)} /></label>
           <label>Password<input type="password" autocomplete="current-password" required value={password} onInput={(e) => setPassword(e.currentTarget.value)} /></label>
@@ -119,31 +117,13 @@ function SignIn({ onDone }: { onDone: () => void }) {
     );
   }
   if (step === 'enroll') {
+    // The server lets a password-only session do nothing but the code step, so a first sign-in code is set up
+    // only through the setup link an owner sends (B1c). The pending session is ended so it cannot linger.
     return (
       <main class="narrow">
-        <h1>Set up your sign-in code</h1>
-        <p>Every back-office account needs an authenticator app. Add this key to it, then type the 6-digit code it shows.</p>
-        {enrolling ? (
-          <>
-            <p><a href={enrolling.otpauthUri}>Open in authenticator app</a></p>
-            <p>Key: <code class="secret">{enrolling.secret}</code></p>
-          </>
-        ) : <p class="muted">Loading…</p>}
-        <form onSubmit={(e) => { e.preventDefault(); void run(async () => { setCodes((await api.request<{ recoveryCodes: string[] }>('POST', '/admin/me/mfa/enroll/confirm', { code })).recoveryCodes); setCode(''); setStep('codes'); }); }}>
-          <label>Code<input inputMode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required value={code} onInput={(e) => setCode(e.currentTarget.value)} /></label>
-          {err}
-          <button type="submit" disabled={busy || enrolling === null}>Confirm</button>
-        </form>
-      </main>
-    );
-  }
-  if (step === 'codes') {
-    return (
-      <main class="narrow">
-        <h1>Save your recovery codes</h1>
-        <p>Each code works once if you lose your phone. They are shown only now.</p>
-        <ul class="codes">{codes.map((c) => <li key={c}><code>{c}</code></li>)}</ul>
-        <button type="button" class="primary" onClick={() => { setCodes([]); setStep('mfa'); }}>I saved them</button>
+        <h1>Your account is not set up yet</h1>
+        <p>Every back-office account needs a sign-in code from an authenticator app. Ask an owner to send you a setup link, then open it to finish.</p>
+        <button type="button" onClick={() => void api.signOut()}>Back to sign in</button>
       </main>
     );
   }

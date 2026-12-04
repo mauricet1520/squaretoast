@@ -61,6 +61,40 @@ describe('Session', () => {
     expect(f.memory.has('st.admin.csrf')).toBe(false);
   });
 
+  it('an expired cookie found on reload returns to sign-in', async () => {
+    const f = fake([{ status: 401 }]);
+    f.memory.set('st.admin.csrf', 'tok');
+    const api = new AdminApi(f.fetchFn, f.store);
+    let signedOut = 0;
+    api.onSignedOut = () => signedOut++;
+    await expect(api.request('GET', '/admin/session')).rejects.toThrow();
+    expect(signedOut).toBe(1);
+    expect(api.state).toBe('signedOut');
+  });
+
+  it('a code step that timed out returns to sign-in', async () => {
+    const f = fake([
+      { status: 200, body: { userId: 'u', merchantId: 'm', csrfToken: 'pending-csrf', mfaRequired: true, mfaEnrolled: true } },
+      { status: 401 },
+    ]);
+    const api = new AdminApi(f.fetchFn, f.store);
+    let signedOut = 0;
+    api.onSignedOut = () => signedOut++;
+    await api.login('a@b.co', 'pw');
+    await expect(api.verify('123456')).rejects.toThrow();
+    expect(signedOut).toBe(1);
+    expect(api.state).toBe('signedOut');
+  });
+
+  it('a wrong password does not count as losing a session', async () => {
+    const f = fake([{ status: 401, body: { error: 'invalid_credentials' } }]);
+    const api = new AdminApi(f.fetchFn, f.store);
+    let signedOut = 0;
+    api.onSignedOut = () => signedOut++;
+    await expect(api.login('a@b.co', 'bad')).rejects.toThrow();
+    expect(signedOut).toBe(0);
+  });
+
   it('rateLimitShowsRetryAfter', async () => {
     const f = fake([{ status: 429, body: { error: 'INVALID_CREDENTIALS' }, headers: { 'Retry-After': '42' } }]);
     const api = new AdminApi(f.fetchFn, f.store);

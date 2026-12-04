@@ -1020,7 +1020,7 @@ Why: B12 and B13 now record discounts, comps and voids, but an owner still canno
 
 ---
 
-## 21. B19 admin web shell (DRAFT, awaiting owner approval)
+## 21. B19 admin web shell (approved by the owner 2026-12-04 with the drafted defaults)
 
 Why: B1–B14 built the whole back office as an API, but an owner has no screen to use it. Toast and Square both give a browser back office, so this is a launch blocker.
 

@@ -1,4 +1,5 @@
 import { render } from 'preact';
+import { AdminApp } from './admin/AdminApp';
 import { ClaimApp } from './guest/ClaimApp';
 import { TableApp } from './guest/TableApp';
 import { KdsApp } from './kds/KdsApp';
@@ -6,6 +7,9 @@ import './styles.css';
 
 function App() {
   const path = window.location.pathname;
+  if (path === '/admin' || path.startsWith('/admin/')) {
+    return <AdminApp />;
+  }
   if (path === '/kds' || path.startsWith('/kds/')) {
     return <KdsApp />;
   }

@@ -1017,3 +1017,50 @@ Why: B12 and B13 now record discounts, comps and voids, but an owner still canno
 - `collectedByMethod` keys come out in a stable order.
 - Tests: `SalesReportIT` (13). Full suite: 492 tests, 0 failed.
 - Still open: authorization runs about 2 queries per listed store (up to 200 stores); fine for now, fetch grants once if it shows up.
+
+---
+
+## 21. B19 admin web shell (approved by the owner 2026-12-04 with the drafted defaults)
+
+Why: B1–B14 built the whole back office as an API, but an owner has no screen to use it. Toast and Square both give a browser back office, so this is a launch blocker.
+
+**Where:** `web-kds-qr/src/admin/`, the same Preact bundle and build, routed at `/admin`. It is served only from the cloud origin; the LAN hub never serves it. No new npm packages: plain Preact, our `shared/money.ts`, and a small hash-free router on `location.pathname`.
+
+**B19a (this slice): sign-in, the shell, catalog and publish, sales.**
+- **Sign-in:** email and password, then the TOTP code (or first-time MFA enrollment with the QR and recovery codes). Sign out. The 429 `Retry-After` is shown as "try again in N seconds".
+- **Shell:** a left nav (top bar on phones). It shows only the sections the user's permissions allow, and a store picker lists only stores the user can see.
+- **Catalog:** item list with search, then an item editor: name, base price, price levels, per-store overrides, and modifier groups. A save sends `If-Match`. A 412 shows "someone else changed this" with Reload, and never overwrites.
+- **Publish:** pick stores, see the preview diff, publish, then see the result per store (published / unchanged / failed). Publish is synchronous today, so there is no polling; the planned `PublishStatus.test.pollsPerLocationStatus` becomes `.showsResultPerLocation`.
+- **Sales:** the B14 report with store and date-range pickers, per-store rows and a per-currency rollup. Money is always formatted from integer cents.
+
+**Two small backend changes (RED IT first):**
+1. `GET /admin/session` also returns the user's grants: `[{scopeKind, scopeId, permissions}]`. The UI only hides what the user cannot use; the server still checks every call, so hiding is never the security.
+2. **CSRF token after a reload.** The token comes back only at login, and the server keeps just its hash, so a page reload loses it. The default is to keep it in `sessionStorage` (per tab, cleared when the tab closes); a new tab or a lost token signs in again. Option B is a `POST /admin/session/csrf` that rotates the token. It would need its own guard and would break other open tabs, so it is not the default.
+
+**Tests (Vitest + jsdom, RED first):**
+- `AdminRoutes.test.hidesNavForMissingPermission`, `.storePickerListsOnlyGrantedStores`, `.unknownPathShowsNotFound`
+- `Session.test.mfaStepRequiredBeforeShell`, `.csrfHeaderSentOnEveryNonGet`, `.lost401ReturnsToSignIn`, `.rateLimitShowsRetryAfter`
+- `CatalogEditor.test.showsConflictOn412`, `.priceInputParsesToCentsNoFloat` (for example `"12.30"` → 1230, and `"1.005"` is rejected)
+- `PublishStatus.test.showsResultPerLocation`
+- `SalesReport.test.rollupPerCurrencyNeverMixed`
+- Backend: `AdminSessionIT.meReturnsGrantsForOwnMerchantOnly`
+
+**Later slices:** B19b staff, jobs and PINs; B19c time clock edits and tip pools; B19d discounts, roles and audit.
+
+**Security:**
+- The admin page is served with CSP `default-src 'self'`, `frame-ancestors 'none'` and no inline script.
+- The page never sees the cookie (HttpOnly). It calls same-origin `/api` with `credentials: 'same-origin'`.
+- The PIN is shown once after `POST /employees/{id}/pin` (B19b) and never stored.
+- `/security-review` runs at the end of the slice.
+
+**Open questions (drafted defaults):**
+1. Keep the CSRF token in `sessionStorage`, so a new tab means signing in again? **Default: yes.**
+2. Is the admin desktop-first but usable on a phone, with no PWA or offline? **Default: yes.**
+3. Does B19a include English only, with copy kept in one file for later translation? **Default: yes.**
+
+### B19a as built (2026-12-04)
+- `GET /admin/session` adds `grants` (none for a pending session). The admin web lives at `/admin` in the same bundle. Caddy serves `/admin*` with `X-Frame-Options: DENY`, `frame-ancestors 'none'` and `no-store`.
+- **Changed from the plan:** the sign-in page does not do first-time MFA setup. The server lets a password-only session reach only the code step, so an account without MFA is told to ask an owner for a setup link (B1c). The setup-link page (`/admin/setup`) moves to B19b.
+- The audit found that a 401 from `GET /admin/session` after a reload left the page stuck, and that a timed-out code step could not be retried. Both now return to a fresh sign-in with a "you were signed out" note.
+- The item editor edits name and base price and shows store prices. Editing store prices, price levels and modifier groups moves to B19b.
+- Checked in a browser on the built bundle: the sign-in page renders styled with no console errors. The signed-in screens still need a run against a live backend.

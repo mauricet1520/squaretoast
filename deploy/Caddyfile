@@ -7,6 +7,13 @@
 		reverse_proxy backend:8080
 	}
 
+	# The back office must never be framed (clickjacking); the page itself sets the rest of its CSP.
+	header /admin* {
+		X-Frame-Options DENY
+		Content-Security-Policy "frame-ancestors 'none'"
+		Cache-Control no-store
+	}
+
 	# The browser KDS and guest QR pages (a single-page app).
 	handle {
 		root * /srv/web

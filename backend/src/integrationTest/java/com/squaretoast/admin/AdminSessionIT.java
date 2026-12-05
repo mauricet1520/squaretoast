@@ -192,4 +192,24 @@ class AdminSessionIT {
 
         assertThat(a.call("GET", "/admin/session", null, new Session("x".repeat(43), "")).statusCode()).isEqualTo(401);
     }
+
+    /** B19: the admin web hides what a user cannot use, so the session lists their grants (the server still checks). */
+    @Test
+    void meReturnsGrantsForOwnMerchantOnly() {
+        a.grant(pat, "GM", "LOCATION", loc);
+        UUID other = a.merchant();
+        User stranger = a.user(other);
+        a.grant(stranger, "OWNER", "MERCHANT", other);
+
+        JsonNode me = AdminFixture.JSON.readTree(a.call("GET", "/admin/session", null, a.session(pat)).body());
+        JsonNode grants = me.get("grants");
+        assertThat(grants.size()).isEqualTo(1);
+        assertThat(grants.get(0).get("scopeKind").asString()).isEqualTo("LOCATION");
+        assertThat(grants.get(0).get("scopeId").asString()).isEqualTo(loc.toString());
+        assertThat(grants.get(0).get("permissions").size()).isPositive();
+        assertThat(me.toString()).doesNotContain(other.toString());
+
+        JsonNode pending = AdminFixture.JSON.readTree(a.call("GET", "/admin/session", null, a.pending(pat)).body());
+        assertThat(pending.get("grants").size()).as("no grants before the second step").isZero();
+    }
 }

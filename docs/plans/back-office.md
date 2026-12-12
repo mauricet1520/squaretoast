@@ -1110,3 +1110,53 @@ Why: owners still need the API to add staff, issue POS PINs, and set store price
   - Showing which price level a store uses now, because the location view does not return it.
 - Security review: no findings. The setup token is read only from the fragment and cleared at once. The PIN, recovery codes and TOTP secret stay in memory only. All writes go through the CSRF client.
 - Checked in a browser on the dev server with stubbed API replies: setup to recovery codes; the PIN shown and then cleared; the wage edit sends If-Match; a store price is sent in cents. A run against a live backend is still to do.
+
+## 23. B19c admin web: time clock edits and tip pools (draft, awaiting the owner)
+
+Why: B10 and B11 built time edits, punch review, the overtime week and tip pools as an API only. A manager has no screen to fix a missed clock-out or close a day's tips. Toast and Square both do this on the web back office [T7][T9]. The API mostly exists, so B19c is mostly frontend.
+
+**Two small read-only backend additions (RED IT first, no migration):**
+1. `GET /admin/time-settings` returns `{timezone, workweekStartDow, timeLockedThrough, myEmployeeId}` for the caller's business. It needs `TIME_EDIT` or `REPORTS_LABOR` at any store. Today no read returns the workweek day or the lock date (the week reply has the zone, and the lock PATCH only echoes what was sent). Without the workweek day the page cannot pick a valid week start (the week preview is 422 on a wrong day). `myEmployeeId` is the caller's linked person (`employee.app_user_id`), or null, so the page can hide Edit on the caller's own entries; the server still refuses self-edits.
+2. `GET /admin/stores/{id}/roster` returns the people and jobs at one store: `{people: [{employeeId, displayName, jobs: [{jobId, name}]}], jobs: [{jobId, name, tipped, manager, supervisor, boh}]}`. Open assignments only, names only, never wages. It needs `TIME_EDIT`, `TIPS_MANAGE` or `REPORTS_LABOR` at that store. Today `/admin/employees` and `/admin/jobs` need `STAFF_MANAGE`, so a shift lead with only `TIME_EDIT` could not pick a person for a missed shift, and a tips manager could not pick jobs for the rule.
+
+**Screens (same bundle, `web-kds-qr/src/admin/`):**
+- **Time entries** (nav "Time", shown for `TIME_EDIT` or `REPORTS_LABOR`): pick a store and a date range (default this workweek). Entries by day: person, job, in, out, worked hours, breaks, source, and a "needs review" badge with its reason. Filters for "needs review only" and one person. Wages show only when the reply has them (the server hides them without `WAGE_EDIT`). Times and date ranges use the business's time zone, as the API does.
+  - With `TIME_EDIT` at the store: **Add missed shift** (person and job from the roster, in, out, reason), **Edit** (job, in, out, reason; sends `If-Match`; 412 shows Reload), **Void** (reason). The reason is required, 1 to 200 characters.
+  - No Edit or Void on: the caller's own entries, voided entries, and entries on or before the lock date (shown with a lock).
+- **Punch review** (on the Time page, `TIME_EDIT`): offline punches the server flagged, with the reason, and **Mark resolved** (reason).
+- **Week** (on the Time page, `REPORTS_LABOR`): pick a week that starts on the business's workweek day. Per person: hours, overtime hours, exempt, and regular rate and total only when the reply has them. A note says "excludes bonuses and service charges".
+- **Pay period lock** (merchant-wide `TIME_EDIT` only): shows the lock date and sets or clears it, with a confirm.
+- **Tips** (nav "Tips", shown for `TIPS_MANAGE` or `REPORTS_LABOR`). Tip days use the **store's** time zone (`LocationView.timezone`), not the business's.
+  - **Rule:** basis (hours or points) and the receiving jobs from the roster. Points only show for POINTS; on HOURS the page sends points 1, because the server needs 1 to 1000 for every job. Only `TIPS_MANAGE` may save. A store with no rule yet (GET is 404) shows "No rule yet".
+  - **Preview a day:** tips, members with hours, weight and share, people skipped with the reason, and warnings. A closed day previews its adjustment pool. With no rule, preview is 409, shown as "set a rule first".
+  - **Close the day** (`TIPS_MANAGE`): one confirm with the total and the number of people, then it sends the previewed policy id.
+  - **History:** closed pools for a date range with shares.
+- Money is always from integer cents (`shared/money.ts`). Hours come from seconds, rounded only for display.
+
+**Errors:** these endpoints return a bare status with no code, so each screen shows one plain message per status, naming the likely causes:
+- time edits 409: the time is locked, it touches a closed tip day, it overlaps another shift, a break would fall outside the shift, or the entry was voided;
+- 428 (no If-Match) is a page bug, shown as "reload and try again";
+- 403 on an edit: "you cannot change your own time or someone with more rights";
+- week 409: "someone is still clocked in this week"; week 422: a wrong start day or mixed currencies;
+- rule 422: "a manager, supervisor, kitchen or untipped job cannot be in this pool, and points must be 1 to 1000";
+- close 409: "the day is not over, someone is clocked in or needs review, or the rule changed; preview again".
+Server error codes are left for a later backend slice.
+
+**Tests (Vitest + jsdom, RED first):**
+- `Time.test.editAndVoidHiddenWithoutTimeEdit`, `.ownEntryHasNoEdit`, `.lockedOrVoidedEntryHasNoEdit`, `.reasonRequiredBeforeSave`, `.editSendsIfMatchAndShowsReloadOn412`, `.wageShownOnlyWhenReturned`, `.rangeUsesBusinessZone`
+- `Week.test.weekStartsOnWorkweekDay`, `.payHiddenWhenNotReturned`, `.openEntryShowsStillClockedIn`
+- `Punch.test.resolveNeedsReason`
+- `Lock.test.onlyMerchantTimeEditSees`
+- `Tips.test.ruleSaveHiddenWithoutTipsManage`, `.hoursBasisSendsPointsOne`, `.noRuleShowsNoRuleYet`, `.closeSendsPreviewedPolicyId`, `.sharesSumToTipsInCents`, `.skippedShownWithReason`, `.dayUsesStoreZone`
+- `nav.test`: Time and Tips follow their permissions.
+- Backend: `TimeSettingsIT.returnsZoneWorkweekLockAndMyEmployee`, `.needsTimeEditOrReportsLabor`, `.otherMerchantNeverSeen`; `StoreRosterIT.openAssignmentsOnlyNoWages`, `.needsTimeTipsOrLaborAtThatStore`, `.otherMerchantStoreIs404`
+
+**Not in B19c:** editing breaks (no admin break API), moving an entry to another store, changing the timezone or workweek day, the overtime-exempt flag, payroll export, the labor report (B16), discounts, roles and audit (B19d).
+
+**Security:** both new endpoints are read-only, scoped to the caller's business, and return no wages. `/security-review` runs at the end.
+
+**Open questions (drafted defaults):**
+1. Add the two small read endpoints (time settings, store roster)? **Default: yes.**
+2. Time entries use the business's time zone and tip days the store's, as the API does today? **Default: yes.**
+3. Closing a tip day needs one confirm showing the total and the number of people? **Default: yes.**
+4. One plain message per status now, with server error codes later? **Default: yes.**

@@ -2,29 +2,16 @@ import { useEffect, useState } from 'preact/hooks';
 import { ApiError, store } from '../shared/api';
 import { formatCents } from '../shared/money';
 import { priceField, saveItem } from './catalog';
-import { route, storesWith, visibleSections, type Grant, type SectionKey } from './nav';
+import { Note, centsText, message, type Ctx, type Group, type Me, type NoteValue, type Store } from './common';
+import { JobsPage } from './JobsPage';
+import { route, storesWith, visibleSections, type SectionKey } from './nav';
+import { ItemPrices, PriceLevelsPage } from './PricesPage';
 import { publishRows, salesRollupRows, salesRow, type PublishRow, type Run, type SalesReport } from './reports';
-import { AdminApi, RateLimited, retryMessage } from './session';
-
-type Me = { email: string; displayName: string; pending: boolean; grants: Grant[] };
-type Store = { id: string; name: string; currency: string; timezone: string };
-type Group = { id: string; locationIds: string[] };
-type Ctx = { api: AdminApi; me: Me; stores: Store[]; groups: Group[]; go: (path: string) => void };
+import { AdminApi } from './session';
+import { SetupPage } from './SetupPage';
+import { StaffPage } from './StaffPage';
 
 const api = new AdminApi((url, init) => window.fetch(url, init), store('session'));
-
-function message(e: unknown): string {
-  if (e instanceof RateLimited) {
-    return retryMessage(e);
-  }
-  if (e instanceof ApiError) {
-    if (e.status === 401) return 'That did not work. Check what you typed and try again.';
-    if (e.status === 403) return 'You do not have permission to do that.';
-    if (e.status === 404) return 'Not found. It may have been removed.';
-    return `Something went wrong (${e.status}). Try again.`;
-  }
-  return 'Could not reach the server. Check your connection and try again.';
-}
 
 export function AdminApp() {
   const [path, setPath] = useState(window.location.pathname);
@@ -70,6 +57,9 @@ export function AdminApp() {
     })();
   }, [state, ctx]);
 
+  if (route(path).kind === 'setup') {
+    return <SetupPage go={go} />;
+  }
   if (state !== 'signedIn') {
     return <SignIn key={signInKey} expired={signInKey > 0} onDone={() => setState('signedIn')} />;
   }
@@ -149,7 +139,7 @@ function Shell({ ctx, path }: { ctx: Ctx; path: string }) {
   const r = route(path);
   const active: SectionKey | null = r.kind === 'section' ? r.key : null;
   let body;
-  if (r.kind === 'notFound' || (r.kind === 'section' && !sections.some((s) => s.key === r.key))) {
+  if (r.kind === 'notFound' || r.kind === 'setup' || (r.kind === 'section' && !sections.some((s) => s.key === r.key))) {
     body = <p>Page not found.</p>;
   } else if (r.kind === 'home') {
     body = sections.length === 0
@@ -159,6 +149,12 @@ function Shell({ ctx, path }: { ctx: Ctx; path: string }) {
     body = r.id ? <ItemEditor ctx={ctx} id={r.id} /> : <ItemList ctx={ctx} />;
   } else if (r.key === 'publish') {
     body = <Publish ctx={ctx} />;
+  } else if (r.key === 'prices') {
+    body = <PriceLevelsPage ctx={ctx} />;
+  } else if (r.key === 'staff') {
+    body = <StaffPage key={r.id ?? ''} ctx={ctx} id={r.id} />;
+  } else if (r.key === 'jobs') {
+    body = <JobsPage key={r.id ?? ''} ctx={ctx} id={r.id} />;
   } else {
     body = <Sales ctx={ctx} />;
   }
@@ -178,7 +174,7 @@ function Shell({ ctx, path }: { ctx: Ctx; path: string }) {
   );
 }
 
-type Item = { id: string; name: string; basePriceCents: number; currency: string; version: number; archived: boolean; overrides: { locationId: string; priceCents: number }[] };
+export type Item = { id: string; name: string; basePriceCents: number; currency: string; version: number; archived: boolean; overrides: { locationId: string; priceCents: number }[]; levelPrices: { priceLevelId: string; priceCents: number }[] };
 
 function ItemList({ ctx }: { ctx: Ctx }) {
   const [items, setItems] = useState<Item[] | null>(null);
@@ -215,7 +211,7 @@ function ItemEditor({ ctx, id }: { ctx: Ctx; id: string }) {
   const [item, setItem] = useState<Item | null>(null);
   const [name, setName] = useState('');
   const [price, setPrice] = useState('');
-  const [note, setNote] = useState<{ kind: 'ok' | 'error' | 'conflict'; text: string } | null>(null);
+  const [note, setNote] = useState<NoteValue>(null);
   const [busy, setBusy] = useState(false);
 
   const load = () => {
@@ -262,32 +258,10 @@ function ItemEditor({ ctx, id }: { ctx: Ctx; id: string }) {
           <button type="submit" class="primary" disabled={'error' in parsed || name.trim() === ''}>Save</button>
         </fieldset>
       </form>
-      {note && (
-        <p class={note.kind === 'ok' ? 'ok' : 'error'} role={note.kind === 'ok' ? 'status' : 'alert'}>
-          {note.text} {note.kind === 'conflict' && <button type="button" class="link" onClick={load}>Reload</button>}
-        </p>
-      )}
-      {item.overrides.length > 0 && (
-        <>
-          <h2>Store prices</h2>
-          <table>
-            <tbody>
-              {item.overrides.map((o) => (
-                <tr key={o.locationId}>
-                  <td>{ctx.stores.find((s) => s.id === o.locationId)?.name ?? 'Another store'}</td>
-                  <td class="num">{formatCents(o.priceCents, item.currency)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </>
-      )}
+      <Note note={note} onReload={load} />
+      {!item.archived && <ItemPrices ctx={ctx} item={item} onChanged={load} />}
     </>
   );
-}
-
-function centsText(cents: number): string {
-  return `${Math.trunc(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
 }
 
 function StorePicker({ stores, picked, onChange }: { stores: Store[]; picked: Set<string>; onChange: (s: Set<string>) => void }) {

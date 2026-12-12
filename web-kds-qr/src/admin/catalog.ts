@@ -1,23 +1,15 @@
 // Catalog editing rules for the admin web: prices typed as text become integer cents, and a stale save is a
 // conflict the user resolves by reloading, never a silent overwrite.
 
-import { ApiError } from '../shared/api';
 import { parseCents } from '../shared/money';
+import { saveVersioned, type SaveResult } from './staff';
 
 type Requester = { request(method: string, path: string, body?: unknown, ifMatch?: string): Promise<unknown> };
 
-export type SaveResult<T> = { kind: 'saved'; item: T } | { kind: 'conflict'; message: string };
+export type { SaveResult };
 
-export async function saveItem<T>(api: Requester, item: { id: string; version: number }, patch: Record<string, unknown>): Promise<SaveResult<T>> {
-  try {
-    const saved = (await api.request('PATCH', `/admin/catalog/items/${encodeURIComponent(item.id)}`, patch, String(item.version))) as T;
-    return { kind: 'saved', item: saved };
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 412) {
-      return { kind: 'conflict', message: 'Someone else changed this item. Reload to see their changes.' };
-    }
-    throw e;
-  }
+export function saveItem<T>(api: Requester, item: { id: string; version: number }, patch: Record<string, unknown>): Promise<SaveResult<T>> {
+  return saveVersioned<T>(api, `/admin/catalog/items/${encodeURIComponent(item.id)}`, item.version, patch, 'item');
 }
 
 export function priceField(text: string): { cents: number } | { error: string } {

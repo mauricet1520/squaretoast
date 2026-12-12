@@ -2,12 +2,15 @@
 // every call again, so nothing here is a security wall.
 
 export type Grant = { scopeKind: 'MERCHANT' | 'GROUP' | 'LOCATION'; scopeId: string; permissions: string[] };
-export type SectionKey = 'catalog' | 'publish' | 'sales';
+export type SectionKey = 'catalog' | 'prices' | 'publish' | 'staff' | 'jobs' | 'sales';
 export type Section = { key: SectionKey; label: string; anyOf: string[] };
 
 export const SECTIONS: readonly Section[] = [
   { key: 'catalog', label: 'Menu items', anyOf: ['MENU_EDIT', 'PRICE_EDIT'] },
+  { key: 'prices', label: 'Price levels', anyOf: ['PRICE_EDIT'] },
   { key: 'publish', label: 'Publish', anyOf: ['MENU_PUBLISH'] },
+  { key: 'staff', label: 'Staff', anyOf: ['STAFF_MANAGE'] },
+  { key: 'jobs', label: 'Jobs', anyOf: ['STAFF_MANAGE'] },
   { key: 'sales', label: 'Sales', anyOf: ['REPORTS_SALES'] },
 ];
 
@@ -38,7 +41,7 @@ export function storesWith<S extends { id: string }>(
   return stores.filter((s) => ids.has(s.id));
 }
 
-export type Route = { kind: 'home' } | { kind: 'notFound' } | { kind: 'section'; key: SectionKey; id?: string };
+export type Route = { kind: 'home' } | { kind: 'notFound' } | { kind: 'setup' } | { kind: 'section'; key: SectionKey; id?: string };
 
 export function route(path: string): Route {
   const m = /^\/admin(?:\/([a-z]+)(?:\/([A-Za-z0-9-]{1,64}))?)?\/?$/.exec(path);
@@ -47,6 +50,9 @@ export function route(path: string): Route {
   }
   if (m[1] === undefined) {
     return { kind: 'home' };
+  }
+  if (m[1] === 'setup' && m[2] === undefined) {
+    return { kind: 'setup' };
   }
   const section = SECTIONS.find((s) => s.key === m[1]);
   if (section === undefined) {

@@ -23,6 +23,16 @@ describe('AdminRoutes', () => {
     expect(storesWith('REPORTS_SALES', [g('MERCHANT', M, 'REPORTS_SALES')], stores, groups)).toHaveLength(3);
   });
 
+  it('shows staff, jobs and price levels by permission', () => {
+    expect(visibleSections([g('LOCATION', 'east', 'STAFF_MANAGE')]).map((s) => s.key)).toEqual(['staff', 'jobs']);
+    expect(visibleSections([g('MERCHANT', M, 'PRICE_EDIT')]).map((s) => s.key)).toEqual(['catalog', 'prices']);
+  });
+
+  it('the setup link page is its own route', () => {
+    expect(route('/admin/setup')).toEqual({ kind: 'setup' });
+    expect(route('/admin/setup/')).toEqual({ kind: 'setup' });
+  });
+
   it('unknownPathShowsNotFound', () => {
     expect(route('/admin')).toEqual({ kind: 'home' });
     expect(route('/admin/')).toEqual({ kind: 'home' });

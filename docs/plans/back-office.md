@@ -1065,7 +1065,7 @@ Why: B1–B14 built the whole back office as an API, but an owner has no screen 
 - The item editor edits name and base price and shows store prices. Editing store prices, price levels and modifier groups moves to B19b.
 - Checked in a browser on the built bundle: the sign-in page renders styled with no console errors. The signed-in screens still need a run against a live backend.
 
-## 22. B19b admin web: setup link, staff, jobs and PINs, store prices (draft 2026-12-12, needs the owner's approval)
+## 22. B19b admin web: setup link, staff, jobs and PINs, store prices (approved by the owner 2026-12-12 with the drafted defaults)
 
 Why: owners still need the API to add staff, issue POS PINs, and set store prices. Toast and Square do all of this on one web screen. Every endpoint already exists (B1c, B5, B6, B9), so B19b is **frontend only**: no migration and no backend change.
 
@@ -1089,3 +1089,24 @@ Why: owners still need the API to add staff, issue POS PINs, and set store price
 1. The setup page shows the TOTP secret as text plus an `otpauth:` link (a phone opens it in the authenticator app), with **no QR image**, because a QR needs a new package or a hand-written encoder. **Default: yes; add a QR in a later slice.**
 2. Does Reset PIN need a second confirm? **Default: one confirm dialog.**
 3. Is the user list and role grants screen (`/admin/users`, `/admin/role-grants`) B19d, not B19b? **Default: yes.**
+
+### B19b as built (audit and security review 2026-12-12)
+- New pages:
+  - `/admin/setup` (the setup link)
+  - Staff (list, editor, jobs per person, PIN)
+  - Jobs
+  - Price levels (add, rename, archive, give to a store)
+  - Store and price-level prices in the item editor
+- Shared bits live in `admin/common.tsx`. `saveItem` now uses the same `saveVersioned` as staff and jobs.
+- **Audit fixes:**
+  - A store-level manager saves only the name. Owner fields are sent only by a merchant-wide manager, and only when changed.
+  - When a store-level manager adds a person, they must pick a job and store; the server refuses without them.
+  - The wage field reloads the saved wage when editing starts.
+  - A price field keeps what was typed if the save fails.
+  - A 409 on setup finish says "open the link again" instead of "already set up".
+- **Moved to a later slice:**
+  - Attaching modifier groups in the item editor, because the item view does not list attached groups.
+  - The overtime-exempt flag, because the employee view does not return it.
+  - Showing which price level a store uses now, because the location view does not return it.
+- Security review: no findings. The setup token is read only from the fragment and cleared at once. The PIN, recovery codes and TOTP secret stay in memory only. All writes go through the CSRF client.
+- Checked in a browser on the dev server with stubbed API replies: setup to recovery codes; the PIN shown and then cleared; the wage edit sends If-Match; a store price is sent in cents. A run against a live backend is still to do.

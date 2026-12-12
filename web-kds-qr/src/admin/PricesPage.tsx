@@ -22,7 +22,7 @@ function useLevels(ctx: Ctx): [Level[] | null, () => void, string | null] {
 /** One price row: shows the current price, a field, Set and Clear. */
 function PriceRow({ label, current, currency, busy, onSet, onClear }: {
   label: string; current: number | undefined; currency: string; busy: boolean;
-  onSet: (text: string) => void; onClear: () => void;
+  onSet: (text: string) => Promise<boolean>; onClear: () => void;
 }) {
   const [text, setText] = useState('');
   return (
@@ -30,7 +30,7 @@ function PriceRow({ label, current, currency, busy, onSet, onClear }: {
       <td>{label}</td>
       <td class="num">{current === undefined ? <span class="muted">Base price</span> : formatCents(current, currency)}</td>
       <td>
-        <form class="row" onSubmit={(e) => { e.preventDefault(); onSet(text); setText(''); }}>
+        <form class="row" onSubmit={(e) => { e.preventDefault(); void onSet(text).then((ok) => { if (ok) setText(''); }); }}>
           <input aria-label={`New price for ${label}`} inputMode="decimal" value={text} onInput={(e) => setText(e.currentTarget.value)} />
           <button type="submit" disabled={busy || text.trim() === ''}>Set</button>
           {current !== undefined && <button type="button" class="link" disabled={busy} onClick={onClear}>Clear</button>}
@@ -46,19 +46,21 @@ export function ItemPrices({ ctx, item, onChanged }: { ctx: Ctx; item: Item; onC
   const [levels] = useLevels(ctx);
   const [note, setNote] = useState<NoteValue>(null);
   const [busy, setBusy] = useState(false);
-  const run = async (f: () => Promise<PriceResult>) => {
+  const run = async (f: () => Promise<PriceResult>): Promise<boolean> => {
     setBusy(true);
     setNote(null);
     try {
       const r = await f();
       if (r.kind === 'invalid') {
         setNote({ kind: 'error', text: r.message });
-      } else {
-        onChanged();
-        setNote({ kind: 'ok', text: 'Price saved. Publish to send it to stores.' });
+        return false;
       }
+      onChanged();
+      setNote({ kind: 'ok', text: 'Price saved. Publish to send it to stores.' });
+      return true;
     } catch (e) {
       setNote({ kind: 'error', text: message(e) });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -76,7 +78,7 @@ export function ItemPrices({ ctx, item, onChanged }: { ctx: Ctx; item: Item; onC
               {stores.map((s) => (
                 <PriceRow key={s.id} label={s.name} currency={item.currency} busy={busy}
                   current={item.overrides.find((o) => o.locationId === s.id)?.priceCents}
-                  onSet={(t) => void run(() => setStorePrice(ctx.api, item.id, s.id, t))}
+                  onSet={(t) => run(() => setStorePrice(ctx.api, item.id, s.id, t))}
                   onClear={() => void run(() => clearStorePrice(ctx.api, item.id, s.id))} />
               ))}
             </tbody>
@@ -94,7 +96,7 @@ export function ItemPrices({ ctx, item, onChanged }: { ctx: Ctx; item: Item; onC
               {activeLevels.map((l) => (
                 <PriceRow key={l.id} label={l.name} currency={item.currency} busy={busy}
                   current={item.levelPrices.find((p) => p.priceLevelId === l.id)?.priceCents}
-                  onSet={(t) => void run(() => setLevelPrice(ctx.api, item.id, l.id, t))}
+                  onSet={(t) => run(() => setLevelPrice(ctx.api, item.id, l.id, t))}
                   onClear={() => void run(() => clearLevelPrice(ctx.api, item.id, l.id))} />
               ))}
             </tbody>

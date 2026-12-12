@@ -23,7 +23,7 @@ export function setupError(e: unknown): string {
     if (e.status === 404) return 'This link has expired or was already used. Ask an owner for a new one.';
     if (e.status === 401) return 'The code or password did not match. Check them and try again.';
     if (e.status === 400) return 'Use a password of at least 12 characters and a name of 100 characters or less.';
-    if (e.status === 409) return 'This account is already set up. Sign in instead.';
+    if (e.status === 409) return 'This link could not be finished. Open the link again and start over.';
     if (e.status === 429) return 'Too many tries. Wait a minute and try again.';
     return `Something went wrong (${e.status}). Try again.`;
   }

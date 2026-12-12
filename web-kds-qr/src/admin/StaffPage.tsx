@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Back, Note, centsText, message, storeName, type Ctx, type NoteValue } from './common';
+import { canEditJobs } from './jobs';
 import { storesWith } from './nav';
 import { PinReveal } from './pin';
-import { canEditWage, equityField, saveVersioned, wageField, wageText } from './staff';
+import { canEditWage, employeePatch, equityField, newPersonBody, saveVersioned, wageField, wageText } from './staff';
 
 type JobAssignment = { id: string; jobId: string; jobName: string; locationId: string; wageCents?: number; currency: string; wageNeedsReview: boolean; version: number };
 type Employee = { id: string; displayName: string; ownerEquityBps: number; ownerActiveMgmt: boolean; hasPin: boolean; version: number; jobs: JobAssignment[]; otherStores: number };
@@ -20,15 +21,23 @@ function StaffList({ ctx }: { ctx: Ctx }) {
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const merchantWide = canEditJobs(ctx.me.grants);
+  const stores = storesWith('STAFF_MANAGE', ctx.me.grants, ctx.stores, ctx.groups);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [jobId, setJobId] = useState('');
+  const [storeId, setStoreId] = useState(stores[0]?.id ?? '');
   useEffect(() => {
     ctx.api.request<Employee[]>('GET', '/admin/employees').then(setPeople, (e: unknown) => setError(message(e)));
+    ctx.api.request<Job[]>('GET', '/admin/jobs').then(setJobs, () => setJobs([]));
   }, []);
+  const built = newPersonBody(merchantWide, name, jobId !== '' && storeId !== '' ? { jobId, locationId: storeId } : null);
   const shown = (people ?? []).filter((p) => p.displayName.toLowerCase().includes(q.trim().toLowerCase()));
   const add = async () => {
     setBusy(true);
     setError(null);
     try {
-      const r = await ctx.api.request<{ id: string }>('POST', '/admin/employees', { displayName: name.trim() });
+      if ('error' in built) return;
+      const r = await ctx.api.request<{ id: string }>('POST', '/admin/employees', built.body);
       ctx.go(`/admin/staff/${r.id}`);
     } catch (e) {
       setError(message(e));
@@ -59,7 +68,14 @@ function StaffList({ ctx }: { ctx: Ctx }) {
       <h2>Add a person</h2>
       <form class="row" onSubmit={(e) => { e.preventDefault(); void add(); }}>
         <label>Name<input required maxLength={100} value={name} onInput={(e) => setName(e.currentTarget.value)} /></label>
-        <button type="submit" disabled={busy || name.trim() === ''}>Add</button>
+        <label>Job{merchantWide ? ' (optional)' : ''}<select value={jobId} onChange={(e) => setJobId(e.currentTarget.value)}>
+          <option value="">{merchantWide ? 'None yet' : 'Choose…'}</option>
+          {jobs.map((j) => <option key={j.id} value={j.id}>{j.name}</option>)}
+        </select></label>
+        <label>Store<select value={storeId} onChange={(e) => setStoreId(e.currentTarget.value)}>
+          {stores.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
+        </select></label>
+        <button type="submit" disabled={busy || name.trim() === '' || 'error' in built}>Add</button>
       </form>
     </>
   );
@@ -103,11 +119,12 @@ function StaffEditor({ ctx, id }: { ctx: Ctx; id: string }) {
   if (person === null) {
     return note ? <p class="error" role="alert">{note.text}</p> : <p class="muted">Loading…</p>;
   }
+  const merchantWide = canEditJobs(ctx.me.grants);
   const eq = equityField(equity);
   const save = () => act(async () => {
     if ('error' in eq) return;
     const r = await saveVersioned(ctx.api, `/admin/employees/${enc(id)}`, person.version,
-      { displayName: name.trim(), ownerEquityBps: eq.bps, ownerActiveMgmt: activeMgmt }, 'person');
+      employeePatch(merchantWide, person, { displayName: name, ownerEquityBps: eq.bps, ownerActiveMgmt: activeMgmt }), 'person');
     if (r.kind === 'conflict') {
       setNote({ kind: 'conflict', text: r.message });
     } else {
@@ -134,9 +151,13 @@ function StaffEditor({ ctx, id }: { ctx: Ctx; id: string }) {
       <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
         <fieldset disabled={busy}>
           <label>Name<input required maxLength={100} value={name} onInput={(e) => setName(e.currentTarget.value)} /></label>
-          <label>Ownership (%)<input inputMode="decimal" value={equity} aria-invalid={'error' in eq} onInput={(e) => setEquity(e.currentTarget.value)} /></label>
-          {'error' in eq && <p class="error">{eq.error}</p>}
-          <label class="check"><input type="checkbox" checked={activeMgmt} onChange={(e) => setActiveMgmt(e.currentTarget.checked)} />Owner who actively manages (kept out of tip pools)</label>
+          {merchantWide && (
+            <>
+              <label>Ownership (%)<input inputMode="decimal" value={equity} aria-invalid={'error' in eq} onInput={(e) => setEquity(e.currentTarget.value)} /></label>
+              {'error' in eq && <p class="error">{eq.error}</p>}
+              <label class="check"><input type="checkbox" checked={activeMgmt} onChange={(e) => setActiveMgmt(e.currentTarget.checked)} />Owner who actively manages (kept out of tip pools)</label>
+            </>
+          )}
           <button type="submit" class="primary" disabled={'error' in eq || name.trim() === ''}>Save</button>
         </fieldset>
       </form>
@@ -259,7 +280,7 @@ function JobRow({ ctx, person, job, busy, act, onConflict }: {
           : (shown ?? '—')}
       </td>
       <td>
-        {editable && !editing && <button type="button" class="link" onClick={() => setEditing(true)}>Change wage</button>}
+        {editable && !editing && <button type="button" class="link" onClick={() => { setWage(job.wageCents === undefined ? '' : centsText(job.wageCents)); setEditing(true); }}>Change wage</button>}
         <button type="button" class="link" disabled={busy} onClick={end}>End</button>
       </td>
     </tr>

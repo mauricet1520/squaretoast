@@ -42,3 +42,23 @@ export function equityField(text: string): { bps: number } | { error: string } {
   const bps = m === null ? null : Number(m[1]) * 100 + Number((m[2] ?? '').padEnd(2, '0'));
   return bps === null || bps > 10_000 ? { error: 'Enter a percent from 0 to 100' } : { bps };
 }
+
+type OwnerFields = { displayName: string; ownerEquityBps: number; ownerActiveMgmt: boolean };
+
+/** The server refuses owner fields from anyone but a merchant-wide staff manager, so send them only then, and only if changed. */
+export function employeePatch(merchantWide: boolean, before: OwnerFields, form: OwnerFields): Record<string, unknown> {
+  const patch: Record<string, unknown> = { displayName: form.displayName.trim() };
+  if (merchantWide && form.ownerEquityBps !== before.ownerEquityBps) patch.ownerEquityBps = form.ownerEquityBps;
+  if (merchantWide && form.ownerActiveMgmt !== before.ownerActiveMgmt) patch.ownerActiveMgmt = form.ownerActiveMgmt;
+  return patch;
+}
+
+/** A store-level manager must give a new person a job at a store they manage, or the person would vanish from their view. */
+export function newPersonBody(merchantWide: boolean, name: string, job: { jobId: string; locationId: string } | null): { body: Record<string, unknown> } | { error: string } {
+  if (!merchantWide && job === null) {
+    return { error: 'Pick a job and store for this person' };
+  }
+  const body: Record<string, unknown> = { displayName: name.trim() };
+  if (job !== null) body.job = { ...job, wageCents: null };
+  return { body };
+}

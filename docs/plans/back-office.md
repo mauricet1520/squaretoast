@@ -1064,3 +1064,28 @@ Why: B1–B14 built the whole back office as an API, but an owner has no screen 
 - The audit found that a 401 from `GET /admin/session` after a reload left the page stuck, and that a timed-out code step could not be retried. Both now return to a fresh sign-in with a "you were signed out" note.
 - The item editor edits name and base price and shows store prices. Editing store prices, price levels and modifier groups moves to B19b.
 - Checked in a browser on the built bundle: the sign-in page renders styled with no console errors. The signed-in screens still need a run against a live backend.
+
+## 22. B19b admin web: setup link, staff, jobs and PINs, store prices (draft 2026-12-12, needs the owner's approval)
+
+Why: owners still need the API to add staff, issue POS PINs, and set store prices. Toast and Square do all of this on one web screen. Every endpoint already exists (B1c, B5, B6, B9), so B19b is **frontend only**: no migration and no backend change.
+
+**Screens (same bundle, `web-kds-qr/src/admin/`):**
+- **Setup link `/admin/setup#<token>`:** reads the token from the URL fragment, then calls `POST /admin/setup/start`. It shows the email, the TOTP secret as text, and an `otpauth:` link. The user enters a display name, a password and the first code, which calls `/admin/setup/finish`. It shows the recovery codes once, with "I saved these" before it goes to sign-in. 404 shows "this link has expired, ask for a new one". 401 shows "wrong code".
+- **Staff:** a list of people with search and an archived toggle. The edit form covers name and owner equity/active management. Saves send `If-Match`, and a 412 shows Reload (the same pattern as the catalog). **Jobs per person:** add a job at a store with a wage in cents, change the wage or overtime-exempt flag, and end an assignment. Wage fields show only when the user has `WAGE_EDIT` at that store.
+- **Reset PIN:** asks "Reset PIN for Ana?", then shows the 6-digit PIN once in a dialog with "Done". It is never kept in state after the dialog closes, never logged, and never put in a URL. A 409 shows "try again".
+- **Jobs:** list, add and edit (name, tipped, manager/supervisor, BOH, default wage), then archive. Only merchant-wide `STAFF_MANAGE` sees edit.
+- **Store prices in the item editor:** set or clear a per-store override, set or clear a price-level price, and attach or detach modifier groups. **Price levels:** list, add, rename, archive, and assign a level to a store.
+
+**Tests (Vitest + jsdom, RED first):**
+- `Setup.test.readsTokenFromFragmentNotQuery`, `.recoveryCodesShownOnceThenSignIn`, `.expiredLinkShowsAskForNew`
+- `Staff.test.wageHiddenWithoutWageEdit`, `.conflictOn412ShowsReload`, `.wageParsesToCentsNoFloat`
+- `Pin.test.pinShownOnceAndClearedOnClose`, `.pinNeverInUrlOrStorage`
+- `Jobs.test.editHiddenWithoutMerchantStaffManage`
+- `StorePrices.test.overrideSetAndClear`, `.priceLevelPriceInCents`
+
+**Security:** the setup token stays in the fragment, and the page clears it from the address bar with `history.replaceState` right after reading it. The PIN and recovery codes live only in component state and are dropped on close. No new npm packages. `/security-review` runs at the end (auth and PIN).
+
+**Open questions (drafted defaults):**
+1. The setup page shows the TOTP secret as text plus an `otpauth:` link (a phone opens it in the authenticator app), with **no QR image**, because a QR needs a new package or a hand-written encoder. **Default: yes; add a QR in a later slice.**
+2. Does Reset PIN need a second confirm? **Default: one confirm dialog.**
+3. Is the user list and role grants screen (`/admin/users`, `/admin/role-grants`) B19d, not B19b? **Default: yes.**

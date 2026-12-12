@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../shared/api';
 import type { Grant } from './nav';
-import { canEditWage, equityField, saveVersioned, wageField, wageText } from './staff';
+import { canEditWage, employeePatch, equityField, newPersonBody, saveVersioned, wageField, wageText } from './staff';
 
 const g = (scopeKind: Grant['scopeKind'], scopeId: string, ...permissions: string[]): Grant => ({ scopeKind, scopeId, permissions });
 
@@ -46,5 +46,24 @@ describe('Staff', () => {
     expect(equityField('100')).toEqual({ bps: 10000 });
     expect(equityField('101')).toEqual({ error: 'Enter a percent from 0 to 100' });
     expect(equityField('12.555')).toEqual({ error: 'Enter a percent from 0 to 100' });
+  });
+});
+
+describe('Staff audit', () => {
+  const before = { displayName: 'Ana', ownerEquityBps: 0, ownerActiveMgmt: false };
+
+  it('a store manager saves only the name, never owner fields', () => {
+    expect(employeePatch(false, before, { displayName: ' Ana B ', ownerEquityBps: 0, ownerActiveMgmt: false })).toEqual({ displayName: 'Ana B' });
+  });
+
+  it('an owner sends only the owner fields that changed', () => {
+    expect(employeePatch(true, before, { displayName: 'Ana', ownerEquityBps: 2500, ownerActiveMgmt: false })).toEqual({ displayName: 'Ana', ownerEquityBps: 2500 });
+    expect(employeePatch(true, before, { displayName: 'Ana', ownerEquityBps: 0, ownerActiveMgmt: true })).toEqual({ displayName: 'Ana', ownerActiveMgmt: true });
+  });
+
+  it('a store manager must give a new person a job and store', () => {
+    expect(newPersonBody(false, 'Bo', null)).toEqual({ error: 'Pick a job and store for this person' });
+    expect(newPersonBody(false, ' Bo ', { jobId: 'j1', locationId: 'east' })).toEqual({ body: { displayName: 'Bo', job: { jobId: 'j1', locationId: 'east', wageCents: null } } });
+    expect(newPersonBody(true, 'Bo', null)).toEqual({ body: { displayName: 'Bo' } });
   });
 });

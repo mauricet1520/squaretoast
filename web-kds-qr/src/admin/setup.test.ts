@@ -67,6 +67,6 @@ describe('Setup', () => {
     expect(setupError(new ApiError(404, null))).toBe('This link has expired or was already used. Ask an owner for a new one.');
     expect(setupError(new ApiError(401, null))).toBe('The code or password did not match. Check them and try again.');
     expect(setupError(new ApiError(400, null))).toBe('Use a password of at least 12 characters and a name of 100 characters or less.');
-    expect(setupError(new ApiError(409, null))).toBe('This account is already set up. Sign in instead.');
+    expect(setupError(new ApiError(409, null))).toBe('This link could not be finished. Open the link again and start over.');
   });
 });

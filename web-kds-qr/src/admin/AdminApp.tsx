@@ -10,6 +10,8 @@ import { publishRows, salesRollupRows, salesRow, type PublishRow, type Run, type
 import { AdminApi } from './session';
 import { SetupPage } from './SetupPage';
 import { StaffPage } from './StaffPage';
+import { TimePage } from './TimePage';
+import { TipsPage } from './TipsPage';
 
 const api = new AdminApi((url, init) => window.fetch(url, init), store('session'));
 
@@ -155,6 +157,10 @@ function Shell({ ctx, path }: { ctx: Ctx; path: string }) {
     body = <StaffPage key={r.id ?? ''} ctx={ctx} id={r.id} />;
   } else if (r.key === 'jobs') {
     body = <JobsPage key={r.id ?? ''} ctx={ctx} id={r.id} />;
+  } else if (r.key === 'time') {
+    body = r.id ? <p>Page not found.</p> : <TimePage ctx={ctx} />;
+  } else if (r.key === 'tips') {
+    body = r.id ? <p>Page not found.</p> : <TipsPage ctx={ctx} />;
   } else {
     body = <Sales ctx={ctx} />;
   }

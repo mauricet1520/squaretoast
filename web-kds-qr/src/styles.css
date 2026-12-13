@@ -134,6 +134,11 @@ fieldset { border: 1px solid var(--outline-variant); border-radius: 12px; }
 .admin-main .row { display: flex; flex-wrap: wrap; gap: 12px; }
 .admin-main .picker label { display: inline-flex; margin-right: 16px; }
 .admin-main .row input, .admin-main .row select { width: auto; }
+.admin-main .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.admin-main fieldset { border: 1px solid var(--outline-variant); border-radius: 12px; margin: 12px 0; padding: 8px 12px; }
+.admin-main td .notice { display: inline-block; padding: 2px 8px; margin: 0 4px 0 0; }
+.admin-main td .muted { margin: 0 4px 0 0; }
+.admin-main details { margin: 8px 0; }
 label.check { display: flex; align-items: center; gap: 8px; }
 label.check input { width: auto; margin: 0; }
 button.danger { background: var(--error-container); color: var(--on-error-container); }

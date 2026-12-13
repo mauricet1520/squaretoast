@@ -2,7 +2,7 @@
 // every call again, so nothing here is a security wall.
 
 export type Grant = { scopeKind: 'MERCHANT' | 'GROUP' | 'LOCATION'; scopeId: string; permissions: string[] };
-export type SectionKey = 'catalog' | 'prices' | 'publish' | 'staff' | 'jobs' | 'sales';
+export type SectionKey = 'catalog' | 'prices' | 'publish' | 'staff' | 'jobs' | 'time' | 'tips' | 'sales';
 export type Section = { key: SectionKey; label: string; anyOf: string[] };
 
 export const SECTIONS: readonly Section[] = [
@@ -11,6 +11,8 @@ export const SECTIONS: readonly Section[] = [
   { key: 'publish', label: 'Publish', anyOf: ['MENU_PUBLISH'] },
   { key: 'staff', label: 'Staff', anyOf: ['STAFF_MANAGE'] },
   { key: 'jobs', label: 'Jobs', anyOf: ['STAFF_MANAGE'] },
+  { key: 'time', label: 'Time', anyOf: ['TIME_EDIT', 'REPORTS_LABOR'] },
+  { key: 'tips', label: 'Tips', anyOf: ['TIPS_MANAGE', 'REPORTS_LABOR'] },
   { key: 'sales', label: 'Sales', anyOf: ['REPORTS_SALES'] },
 ];
 

@@ -61,6 +61,9 @@ class TimeEntriesController {
 
     record TimeSettings(@Nullable LocalDate timeLockedThrough) {}
 
+    record SettingsView(String timezone, int workweekStartDow, @Nullable LocalDate timeLockedThrough,
+                        @Nullable UUID myEmployeeId) {}
+
     record Created(UUID id, long version) {}
 
     record BreakView(Instant startedAt, @Nullable Instant endedAt, boolean paid) {}
@@ -319,6 +322,22 @@ class TimeEntriesController {
         audit.record(new AuditLog.Entry(admin.merchantId(), before.locationId(), AuditLog.Actor.user(admin.userId()), null,
                 "TIME_ENTRY_VOIDED", "time_entry", id, Map.of("voided", false), Map.of("voided", true, "reason", reason)));
         return ResponseEntity.ok().build();
+    }
+
+    /** What the admin web needs to offer valid weeks and hide Edit on the caller's own time. Read only. */
+    @GetMapping(path = "/admin/time-settings", version = "1")
+    SettingsView readSettings(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin) {
+        boolean allowed = access.grants(admin.userId()).stream().anyMatch(g -> g.permissions().contains(Permission.TIME_EDIT)
+                || g.permissions().contains(Permission.REPORTS_LABOR));
+        if (!allowed) {
+            throw AdminDenied.forbidden();
+        }
+        record M(String zone, int dow, @Nullable LocalDate locked) {}
+        M m = db.sql("select timezone, workweek_start_dow, time_locked_through from merchant where id = ?").params(admin.merchantId())
+                .query((rs, n) -> new M(rs.getString(1), rs.getInt(2), rs.getObject(3, LocalDate.class))).single();
+        UUID me = db.sql("select id from employee where merchant_id = ? and app_user_id = ? and archived_at is null")
+                .params(admin.merchantId(), admin.userId()).query(UUID.class).optional().orElse(null);
+        return new SettingsView(m.zone(), m.dow(), m.locked(), me);
     }
 
     @PatchMapping(path = "/admin/time-settings", version = "1")

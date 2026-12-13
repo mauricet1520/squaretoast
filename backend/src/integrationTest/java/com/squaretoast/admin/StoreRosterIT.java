@@ -55,7 +55,7 @@ class StoreRosterIT {
         a.grant(o, "OWNER", "MERCHANT", merchant);
         owner = a.session(o);
         cook = s.job(owner, "Cook", false, false, false, true, 1500);
-        server = s.job(owner, "Server", true, false, false, false, 500);
+        server = s.job(owner, "Server", true, false, false, false, 1500);
     }
 
     private HttpResponse<String> roster(@Nullable Session who, UUID store) {

@@ -4,7 +4,7 @@ import { formatCents } from '../shared/money';
 import { Note, message, type Ctx, type NoteValue, type Store } from './common';
 import { storesWith } from './nav';
 import { hoursText } from './time';
-import { canManageTips, closeBody, closeError, loadRule, poolSummary, ruleBody, ruleError, tipDay, type Basis, type Pool, type Rule } from './tips';
+import { canManageTips, closeBody, closeError, loadRule, poolSummary, ruleBody, ruleError, rulePicks, tipDay, type Basis, type Pool, type Rule } from './tips';
 import type { Roster } from './time';
 
 const enc = encodeURIComponent;
@@ -72,19 +72,21 @@ function Day({ ctx, store, manage }: { ctx: Ctx; store: Store; manage: boolean }
   const [pool, setPool] = useState<Pool | null>(null);
   const [note, setNote] = useState<NoteValue>(null);
   const [busy, setBusy] = useState(false);
-  const preview = async () => {
+  const [asked, setAsked] = useState(0);
+  const preview = () => setAsked((n) => n + 1);
+  useEffect(() => {
+    let live = true;
     setBusy(true);
     setNote(null);
     setPool(null);
-    try {
-      setPool(await ctx.api.request<Pool>('GET', `/admin/tip-pools/preview?location=${enc(store.id)}&date=${enc(date)}`));
-    } catch (e) {
-      setNote({ kind: 'error', text: e instanceof ApiError && e.status === 409 ? 'Set a pool rule for this store first, or save it again if the store changed.' : message(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
-  useEffect(() => { void preview(); }, [date]);
+    ctx.api.request<Pool>('GET', `/admin/tip-pools/preview?location=${enc(store.id)}&date=${enc(date)}`).then(
+      (p) => { if (live) setPool(p); },
+      (e: unknown) => {
+        if (live) setNote({ kind: 'error', text: e instanceof ApiError && e.status === 409 ? 'Set a pool rule for this store first, or save it again if the store changed.' : message(e) });
+      },
+    ).finally(() => { if (live) setBusy(false); });
+    return () => { live = false; };
+  }, [date, asked]);
   const close = async () => {
     if (pool === null) return;
     const s = poolSummary(pool);
@@ -106,7 +108,7 @@ function Day({ ctx, store, manage }: { ctx: Ctx; store: Store; manage: boolean }
     <>
       <div class="row">
         <label>Day<input type="date" value={date} onInput={(e) => setDate(e.currentTarget.value)} /></label>
-        <button type="button" disabled={busy} onClick={() => void preview()}>Preview again</button>
+        <button type="button" disabled={busy} onClick={preview}>Preview again</button>
       </div>
       <Note note={note} />
       {pool !== null && s !== null && (
@@ -132,14 +134,14 @@ function RuleEditor({ ctx, store, manage }: { ctx: Ctx; store: Store; manage: bo
   const [picks, setPicks] = useState<Record<string, string>>({});
   const [note, setNote] = useState<NoteValue>(null);
   const [busy, setBusy] = useState(false);
-  const use = (r: Rule | null) => {
+  const use = (r: Rule | null, shown: Roster) => {
     setRule(r);
     setBasis(r?.basis ?? 'HOURS');
-    setPicks(Object.fromEntries((r?.jobs ?? []).map((j) => [j.jobId, String(j.points)])));
+    setPicks(rulePicks(r, shown.jobs));
   };
   useEffect(() => {
-    loadRule(ctx.api, store.id).then(use, (e: unknown) => setNote({ kind: 'error', text: message(e) }));
-    ctx.api.request<Roster>('GET', `/admin/stores/${enc(store.id)}/roster`).then(setRoster, () => setRoster({ people: [], jobs: [] }));
+    const shown = ctx.api.request<Roster>('GET', `/admin/stores/${enc(store.id)}/roster`).catch((): Roster => ({ people: [], jobs: [] }));
+    Promise.all([loadRule(ctx.api, store.id), shown]).then(([r, s]) => { setRoster(s); use(r, s); }, (e: unknown) => setNote({ kind: 'error', text: message(e) }));
   }, []);
   const built = ruleBody(basis, Object.entries(picks).map(([jobId, points]) => ({ jobId, points })));
   const save = async () => {
@@ -147,7 +149,7 @@ function RuleEditor({ ctx, store, manage }: { ctx: Ctx; store: Store; manage: bo
     setBusy(true);
     setNote(null);
     try {
-      use(await ctx.api.request<Rule>('PUT', `/admin/tip-policy?location=${enc(store.id)}`, built.body));
+      use(await ctx.api.request<Rule>('PUT', `/admin/tip-policy?location=${enc(store.id)}`, built.body), roster ?? { people: [], jobs: [] });
       setNote({ kind: 'ok', text: 'Rule saved. It applies to days not closed yet.' });
     } catch (e) {
       setNote({ kind: 'error', text: ruleError(e) ?? message(e) });
@@ -210,9 +212,12 @@ function History({ ctx, store }: { ctx: Ctx; store: Store }) {
   const [pools, setPools] = useState<Pool[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
+    let live = true;
     setPools(null);
     setError(null);
-    ctx.api.request<Pool[]>('GET', `/admin/tip-pools?location=${enc(store.id)}&from=${enc(from)}&to=${enc(to)}`).then(setPools, (e: unknown) => setError(message(e)));
+    ctx.api.request<Pool[]>('GET', `/admin/tip-pools?location=${enc(store.id)}&from=${enc(from)}&to=${enc(to)}`)
+      .then((p) => { if (live) setPools(p); }, (e: unknown) => { if (live) setError(message(e)); });
+    return () => { live = false; };
   }, [from, to]);
   return (
     <>

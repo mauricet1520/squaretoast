@@ -86,7 +86,37 @@ export function localToInstant(date: string, time: string, zone: string): string
     const seen = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute));
     guess += wanted - seen;
   }
-  return new Date(guess).toISOString();
+  const iso = new Date(guess).toISOString();
+  // A time skipped by a clock change (02:30 on a spring-forward day) does not exist: refuse it rather than move it.
+  return dayOf(iso, zone) === date && clockText(iso, zone) === time ? iso : null;
+}
+
+export type EntryForm = { jobId: string; inDate: string; inTime: string; outDate: string; outTime: string };
+
+/**
+ * Only what the manager changed. Times are compared as shown (to the minute), so an untouched time keeps its seconds.
+ * The server reads a missing clock-out as "unchanged", so clearing one is refused here instead of silently ignored.
+ */
+export function entryPatch(
+  e: { jobId: string; clockIn: string; clockOut: string | null },
+  f: EntryForm,
+  zone: string,
+): { patch: Record<string, unknown> } | { error: string } {
+  const patch: Record<string, unknown> = {};
+  if (f.jobId !== e.jobId) patch.jobId = f.jobId;
+  if (f.inDate !== dayOf(e.clockIn, zone) || f.inTime !== clockText(e.clockIn, zone)) {
+    const at = localToInstant(f.inDate, f.inTime, zone);
+    if (at === null) return { error: 'Enter a valid date and time' };
+    patch.clockIn = at;
+  }
+  const outEmpty = f.outDate === '' && f.outTime === '';
+  if (outEmpty && e.clockOut !== null) return { error: 'A clock-out cannot be removed' };
+  if (!outEmpty && (e.clockOut === null || f.outDate !== dayOf(e.clockOut, zone) || f.outTime !== clockText(e.clockOut, zone))) {
+    const at = localToInstant(f.outDate, f.outTime, zone);
+    if (at === null) return { error: 'Enter a valid date and time' };
+    patch.clockOut = at;
+  }
+  return Object.keys(patch).length === 0 ? { error: 'Change something first' } : { patch };
 }
 
 /** Monday 2026-11-16 → the start of its workweek; dow 0 is Sunday, as the server counts. */

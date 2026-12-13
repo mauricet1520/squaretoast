@@ -37,6 +37,12 @@ export function ruleBody(basis: Basis, picks: readonly { jobId: string; points: 
   return { body: { basis, jobs } };
 }
 
+/** The saved rule's jobs as form picks, dropping any the page cannot show (an archived job), so a save never re-sends one unseen. */
+export function rulePicks(rule: Rule | null, shown: readonly { jobId: string }[]): Record<string, string> {
+  const ids = new Set(shown.map((j) => j.jobId));
+  return Object.fromEntries((rule?.jobs ?? []).filter((j) => ids.has(j.jobId)).map((j) => [j.jobId, String(j.points)]));
+}
+
 /** Null when the store has no rule yet (the server answers 404). */
 export async function loadRule(api: Requester, locationId: string): Promise<Rule | null> {
   try {

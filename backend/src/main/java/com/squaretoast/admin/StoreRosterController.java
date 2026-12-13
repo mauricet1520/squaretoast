@@ -47,7 +47,8 @@ class StoreRosterController {
         List<Row> rows = db.sql("""
                 select e.id, e.display_name, j.id, j.name from employee_job a
                 join employee e on e.id = a.employee_id join job j on j.id = a.job_id
-                where a.location_id = ? and a.ended_at is null and e.archived_at is null and e.merchant_id = ?
+                where a.location_id = ? and a.ended_at is null and e.archived_at is null and j.archived_at is null
+                  and e.merchant_id = ?
                 order by lower(e.display_name), e.id, lower(j.name), j.id""")
                 .params(id, admin.merchantId())
                 .query((rs, n) -> new Row(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, UUID.class), rs.getString(4)))

@@ -11,6 +11,7 @@ import {
   clockText,
   dayOf,
   entryActions,
+  entryPatch,
   hoursText,
   localToInstant,
   reasonField,
@@ -50,8 +51,13 @@ export function TimePage({ ctx }: { ctx: Ctx }) {
     ctx.api.request<TimeSettings>('GET', '/admin/time-settings').then(setSettings, (e: unknown) => setError(message(e)));
   }, []);
   useEffect(() => {
+    let live = true;
     setRoster(null);
-    if (storeId !== '') ctx.api.request<Roster>('GET', `/admin/stores/${enc(storeId)}/roster`).then(setRoster, () => setRoster({ people: [], jobs: [] }));
+    if (storeId !== '') {
+      ctx.api.request<Roster>('GET', `/admin/stores/${enc(storeId)}/roster`)
+        .then((r) => { if (live) setRoster(r); }, () => { if (live) setRoster({ people: [], jobs: [] }); });
+    }
+    return () => { live = false; };
   }, [storeId]);
   const editable = storeId !== '' && canEditTime(ctx.me.grants, ctx.groups, storeId);
   const labor = storeId !== '' && storesWith('REPORTS_LABOR', ctx.me.grants, [{ id: storeId }], ctx.groups).length === 1;
@@ -102,14 +108,20 @@ function Entries({ ctx, storeId, settings, roster, editable }: { ctx: Ctx; store
   const [note, setNote] = useState<NoteValue>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const load = () => {
+  const [asked, setAsked] = useState(0);
+  const load = () => setAsked((n) => n + 1);
+  useEffect(() => {
+    let live = true;
     setNote(null);
     const q = new URLSearchParams({ location: storeId, from, to });
     if (person !== '') q.set('employee', person);
     if (reviewOnly) q.set('needsReview', 'true');
-    ctx.api.request<Entry[]>('GET', `/admin/time-entries?${q.toString()}`).then(setEntries, (e: unknown) => setNote({ kind: 'error', text: message(e) }));
-  };
-  useEffect(load, [from, to, person, reviewOnly]);
+    ctx.api.request<Entry[]>('GET', `/admin/time-entries?${q.toString()}`).then(
+      (rows) => { if (live) setEntries(rows); },
+      (e: unknown) => { if (live) setNote({ kind: 'error', text: message(e) }); },
+    );
+    return () => { live = false; };
+  }, [from, to, person, reviewOnly, asked]);
   const done = (text: string) => { setEditing(null); setAdding(false); load(); setNote({ kind: 'ok', text }); };
   return (
     <>
@@ -192,15 +204,10 @@ function EntryEditor({ ctx, entry, zone, roster, onDone, onCancel, onReload }: {
   const [busy, setBusy] = useState(false);
   const jobs = roster?.people.find((p) => p.employeeId === entry.employeeId)?.jobs ?? [{ jobId: entry.jobId, name: entry.jobName }];
   const r = reasonField(reason);
-  const clockIn = localToInstant(inAt.date, inAt.time, zone);
-  const clockOut = outAt.date === '' && outAt.time === '' ? null : localToInstant(outAt.date, outAt.time, zone);
-  const badTime = clockIn === null || (clockOut === null && (outAt.date !== '' || outAt.time !== ''));
+  const built = entryPatch(entry, { jobId, inDate: inAt.date, inTime: inAt.time, outDate: outAt.date, outTime: outAt.time }, zone);
   const save = async () => {
-    if ('error' in r || badTime) return;
-    const patch: Record<string, unknown> = { reason: r.reason };
-    if (jobId !== entry.jobId) patch.jobId = jobId;
-    if (clockIn !== new Date(entry.clockIn).toISOString()) patch.clockIn = clockIn;
-    if (clockOut !== null && clockOut !== (entry.clockOut === null ? null : new Date(entry.clockOut).toISOString())) patch.clockOut = clockOut;
+    if ('error' in r || 'error' in built) return;
+    const patch = { ...built.patch, reason: r.reason };
     setBusy(true);
     setNote(null);
     try {
@@ -236,11 +243,11 @@ function EntryEditor({ ctx, entry, zone, roster, onDone, onCancel, onReload }: {
       </label>
       <TimeFields label="Clock in" value={inAt} set={setIn} />
       <TimeFields label="Clock out" value={outAt} set={setOut} />
-      {badTime && <p class="error">Enter a valid date and time.</p>}
+      {'error' in built && built.error !== 'Change something first' && <p class="error">{built.error}.</p>}
       <label>Reason (required)<input required maxLength={200} value={reason} onInput={(e) => setReason(e.currentTarget.value)} /></label>
       <Note note={note} onReload={onReload} />
       <div class="row">
-        <button type="submit" class="primary" disabled={busy || 'error' in r || badTime}>Save</button>
+        <button type="submit" class="primary" disabled={busy || 'error' in r || 'error' in built}>Save</button>
         <button type="button" class="danger" disabled={busy || 'error' in r} onClick={() => void voidIt()}>Void</button>
         <button type="button" class="link" onClick={onCancel}>Cancel</button>
       </div>
@@ -360,10 +367,12 @@ function WeekView({ ctx, storeId, settings }: { ctx: Ctx; storeId: string; setti
   const [week, setWeek] = useState<Week | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
+    let live = true;
     setWeek(null);
     setError(null);
     ctx.api.request<Week>('GET', `/admin/labor/week?location=${enc(storeId)}&weekStart=${enc(start)}`)
-      .then(setWeek, (e: unknown) => setError(weekError(e) ?? message(e)));
+      .then((w) => { if (live) setWeek(w); }, (e: unknown) => { if (live) setError(weekError(e) ?? message(e)); });
+    return () => { live = false; };
   }, [start]);
   const pick = (d: string) => { if (/^\d{4}-\d{2}-\d{2}$/.test(d)) setStart(weekStartFor(d, settings.workweekStartDow)); };
   return (

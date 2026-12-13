@@ -98,6 +98,18 @@ class StoreRosterIT {
     }
 
     @Test
+    void archivedJobNotListedForAPerson() {
+        UUID bar = s.job(owner, "Bar", true, false, false, false, 1500);
+        UUID ana = s.employee(owner, "Ana", server, east, null);
+        s.assigned(owner, ana, bar, east, null);
+        // An older row may still be open on a job archived since; the roster must not offer it.
+        a.db.sql("update job set archived_at = now() where id = ?").params(bar).update();
+        HttpResponse<String> r = roster(owner, east);
+        assertThat(r.statusCode()).isEqualTo(200);
+        assertThat(r.body()).doesNotContain(bar.toString());
+    }
+
+    @Test
     void needsTimeTipsOrLaborAtThatStore() {
         s.employee(owner, "Pat", cook, east, null);
         assertThat(roster(with("SHIFT_LEAD", east), east).statusCode()).as("TIME_EDIT").isEqualTo(200);

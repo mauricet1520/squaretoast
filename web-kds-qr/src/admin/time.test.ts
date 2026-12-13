@@ -6,6 +6,7 @@ import {
   canSetLock,
   clockText,
   dayOf,
+  entryPatch,
   entryActions,
   hoursText,
   localToInstant,
@@ -124,5 +125,26 @@ describe('Lock', () => {
     expect(canSetLock([g('GROUP', 'coast', 'TIME_EDIT')])).toBe(false);
     expect(canSetLock([g('MERCHANT', 'm', 'REPORTS_LABOR')])).toBe(false);
     expect(canSetLock([g('MERCHANT', 'm', 'TIME_EDIT')])).toBe(true);
+  });
+});
+
+describe('Time audit', () => {
+  it('a time in the spring-forward gap is refused, not moved', () => {
+    // 2026-03-08 02:30 does not exist in New York.
+    expect(localToInstant('2026-03-08', '02:30', NY)).toBeNull();
+    expect(localToInstant('2026-03-08', '03:30', NY)).toBe('2026-03-08T07:30:00.000Z');
+  });
+
+  it('only changed fields are sent, seconds are kept, and an unchanged form sends nothing', () => {
+    const e = { jobId: 'srv', clockIn: '2026-11-18T15:03:27Z', clockOut: '2026-11-18T23:00:41Z' };
+    const same = { jobId: 'srv', inDate: '2026-11-18', inTime: '10:03', outDate: '2026-11-18', outTime: '18:00' };
+    expect(entryPatch(e, same, NY)).toEqual({ error: 'Change something first' });
+    expect(entryPatch(e, { ...same, jobId: 'bar' }, NY)).toEqual({ patch: { jobId: 'bar' } });
+    expect(entryPatch(e, { ...same, outTime: '17:30' }, NY)).toEqual({ patch: { clockOut: '2026-11-18T22:30:00.000Z' } });
+    expect(entryPatch(e, { ...same, outDate: '', outTime: '' }, NY)).toEqual({ error: 'A clock-out cannot be removed' });
+    expect(entryPatch(e, { ...same, inTime: '25:00' }, NY)).toEqual({ error: 'Enter a valid date and time' });
+    const open = { jobId: 'srv', clockIn: '2026-11-18T15:03:27Z', clockOut: null };
+    expect(entryPatch(open, { ...same, outDate: '', outTime: '' }, NY)).toEqual({ error: 'Change something first' });
+    expect(entryPatch(open, same, NY)).toEqual({ patch: { clockOut: '2026-11-18T23:00:00.000Z' } });
   });
 });

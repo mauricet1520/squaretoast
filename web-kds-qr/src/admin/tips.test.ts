@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../shared/api';
 import type { Grant } from './nav';
-import { canManageTips, closeBody, closeError, loadRule, poolSummary, ruleBody, ruleError, tipDay } from './tips';
+import { canManageTips, closeBody, closeError, loadRule, poolSummary, ruleBody, ruleError, rulePicks, tipDay } from './tips';
 
 const g = (scopeKind: Grant['scopeKind'], scopeId: string, ...permissions: string[]): Grant => ({ scopeKind, scopeId, permissions });
 
@@ -82,5 +82,13 @@ describe('Tips', () => {
     expect(tipDay(now, 'America/New_York')).toEqual({ today: '2026-11-16', yesterday: '2026-11-15' });
     expect(tipDay(now, 'Europe/Berlin')).toEqual({ today: '2026-11-17', yesterday: '2026-11-16' });
     expect(tipDay(new Date('2026-03-01T12:00:00Z'), 'America/New_York')).toEqual({ today: '2026-03-01', yesterday: '2026-02-28' });
+  });
+});
+
+describe('Tips audit', () => {
+  it('a saved rule keeps only jobs the page can show', () => {
+    const rule = { id: 'p1', locationId: 'east', basis: 'POINTS' as const, jobs: [{ jobId: 'srv', name: 'Server', points: 3 }, { jobId: 'old', name: 'Old', points: 2 }] };
+    expect(rulePicks(rule, [{ jobId: 'srv' }])).toEqual({ srv: '3' });
+    expect(rulePicks(null, [{ jobId: 'srv' }])).toEqual({});
   });
 });

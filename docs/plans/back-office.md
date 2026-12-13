@@ -1111,7 +1111,7 @@ Why: owners still need the API to add staff, issue POS PINs, and set store price
 - Security review: no findings. The setup token is read only from the fragment and cleared at once. The PIN, recovery codes and TOTP secret stay in memory only. All writes go through the CSRF client.
 - Checked in a browser on the dev server with stubbed API replies: setup to recovery codes; the PIN shown and then cleared; the wage edit sends If-Match; a store price is sent in cents. A run against a live backend is still to do.
 
-## 23. B19c admin web: time clock edits and tip pools (draft, awaiting the owner)
+## 23. B19c admin web: time clock edits and tip pools (approved by the owner 2026-12-12 with the drafted defaults, relayed by Session Manager)
 
 Why: B10 and B11 built time edits, punch review, the overtime week and tip pools as an API only. A manager has no screen to fix a missed clock-out or close a day's tips. Toast and Square both do this on the web back office [T7][T9]. The API mostly exists, so B19c is mostly frontend.
 

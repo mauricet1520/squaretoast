@@ -28,6 +28,14 @@ describe('AdminRoutes', () => {
     expect(visibleSections([g('MERCHANT', M, 'PRICE_EDIT')]).map((s) => s.key)).toEqual(['catalog', 'prices']);
   });
 
+  it('shows time and tips by permission', () => {
+    expect(visibleSections([g('LOCATION', 'east', 'TIME_EDIT')]).map((s) => s.key)).toEqual(['time']);
+    expect(visibleSections([g('LOCATION', 'east', 'TIPS_MANAGE')]).map((s) => s.key)).toEqual(['tips']);
+    expect(visibleSections([g('LOCATION', 'east', 'REPORTS_LABOR')]).map((s) => s.key)).toEqual(['time', 'tips']);
+    expect(route('/admin/time')).toEqual({ kind: 'section', key: 'time' });
+    expect(route('/admin/tips')).toEqual({ kind: 'section', key: 'tips' });
+  });
+
   it('the setup link page is its own route', () => {
     expect(route('/admin/setup')).toEqual({ kind: 'setup' });
     expect(route('/admin/setup/')).toEqual({ kind: 'setup' });

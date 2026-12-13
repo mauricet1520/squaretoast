@@ -1160,3 +1160,29 @@ Server error codes are left for a later backend slice.
 2. Time entries use the business's time zone and tip days the store's, as the API does today? **Default: yes.**
 3. Closing a tip day needs one confirm showing the total and the number of people? **Default: yes.**
 4. One plain message per status now, with server error codes later? **Default: yes.**
+
+### B19c as built (audit and security review 2026-12-12)
+- **New pages:**
+  - Time: shifts by day, add a missed shift, edit, void, punch review, week and overtime, and the pay period lock.
+  - Tips: the pool rule, preview and close a day, and history.
+- **New backend reads:** `GET /admin/time-settings` and `GET /admin/stores/{id}/roster`. Neither needs a migration. The roster leaves out archived people, ended jobs and archived jobs.
+- **Audit fixes:**
+  - An edit sends only the fields that changed, so an untouched time keeps its seconds.
+  - Save stays off until something changes. Clearing a clock-out is refused, because the server would ignore it.
+  - A time skipped by a spring-forward clock change is refused instead of moved.
+  - A slow, older reply never replaces a newer one when the range or filter changes.
+  - A saved tip rule drops jobs the page cannot show.
+- **Differences from the plan:**
+  - The Time page has tabs for Shifts, Punch review, Week and overtime, and Pay period lock. A tab shows only when the user holds its permission at that store.
+  - Manager and supervisor jobs cannot be ticked in the tip rule. Kitchen and untipped jobs are labeled, and the server decides, since only it knows whether the store takes a tip credit.
+  - Close is off when a day has no tips and no refunds.
+- Security review: no findings at 8 or above. Both reads are scoped to the business and the store, and return no wages.
+- **Checked in a browser** on the dev server with stubbed API replies:
+  - your own shift and a locked shift show no Edit;
+  - an edit sends only the changed clock-out, with `If-Match`;
+  - the week shows overtime and pay;
+  - a tip day previews, skips a manager with the reason, and closes with the previewed policy id.
+- **Still open:**
+  - A run against a live backend.
+  - On a fall-back day, an hour that happens twice takes the first one.
+  - The dev server blocks Vite's inline styles under its CSP, so pages there look unstyled. The built bundle is styled.

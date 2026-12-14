@@ -104,4 +104,11 @@ describe('Discounts', () => {
     expect(discountError(new ApiError(409, null))).toBe('This discount was archived, or its group was. Reload.');
     expect(discountError(new ApiError(428, null))).toBe('Reload and try again.');
   });
+
+  it('sameValueTypedDifferentlyIsNoChange', () => {
+    expect(discountPatch(rule, { ...formOf(rule), value: '20.0' })).toEqual({ error: 'Change something first' });
+    const amt = { ...rule, kind: 'AMOUNT' as const, pctPpm: null, amountCents: 500, currency: 'USD' };
+    expect(discountPatch(amt, { ...formOf(amt), value: '5' })).toEqual({ error: 'Change something first' });
+    expect(discountPatch(amt, { ...formOf(amt), value: '5.25' })).toEqual({ patch: { amountCents: 525 } });
+  });
 });

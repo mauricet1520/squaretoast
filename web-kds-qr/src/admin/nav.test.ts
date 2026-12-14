@@ -50,3 +50,15 @@ describe('AdminRoutes', () => {
     expect(route('/admin/sales/x/y')).toEqual({ kind: 'notFound' });
   });
 });
+
+describe('B19d nav', () => {
+  it('shows discounts, users and audit by permission', () => {
+    const keys = (perms: string[]) => visibleSections([{ scopeKind: 'LOCATION', scopeId: 'east', permissions: perms }]).map((s) => s.key);
+    expect(keys(['MENU_EDIT'])).toContain('discounts');
+    expect(keys(['STAFF_MANAGE'])).toContain('users');
+    expect(keys(['AUDIT_READ'])).toEqual(['audit']);
+    expect(keys(['REPORTS_SALES'])).not.toContain('discounts');
+    expect(route('/admin/audit')).toEqual({ kind: 'section', key: 'audit' });
+  });
+});
+

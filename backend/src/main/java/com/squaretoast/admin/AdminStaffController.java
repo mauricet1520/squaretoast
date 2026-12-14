@@ -30,6 +30,8 @@ class AdminStaffController {
 
     record RoleView(UUID id, String name, @Nullable String systemKey, Set<Permission> permissions) {}
 
+    record GrantListView(UUID id, UUID userId, UUID roleId, String role, ScopeKind scopeKind, UUID scopeId) {}
+
     record GrantRequest(@Nullable UUID userId, @Nullable UUID roleId, @Nullable String scopeKind, @Nullable UUID scopeId) {}
 
     record GrantCreated(UUID id) {}
@@ -79,6 +81,26 @@ class AdminStaffController {
             }
         }
         return all.stream().filter(u -> visible.contains(u.id())).toList();
+    }
+
+    /** B19d: existing grants, for the Users page. Same visibility as {@link #users}: STAFF_MANAGE at the grant's scope. */
+    @GetMapping(path = "/admin/role-grants", version = "1")
+    List<GrantListView> grantList(@RequestAttribute(AdminPrincipal.ATTRIBUTE) AdminPrincipal admin) {
+        List<PermissionResolver.Grant> mine = access.grants(admin.userId());
+        if (mine.stream().noneMatch(g -> g.permissions().contains(Permission.STAFF_MANAGE))) {
+            throw AdminDenied.forbidden();
+        }
+        List<GrantListView> all = db.sql("""
+                select g.id, g.user_id, g.role_id, r.name, g.scope_kind, g.scope_id from role_grant g
+                join app_user u on u.id = g.user_id join role r on r.id = g.role_id
+                where u.merchant_id = ? order by u.email, r.name, g.id""")
+                .params(admin.merchantId())
+                .query((rs, n) -> new GrantListView(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
+                        rs.getObject(3, UUID.class), rs.getString(4), ScopeKind.valueOf(rs.getString(5)), rs.getObject(6, UUID.class)))
+                .list();
+        Map<String, Boolean> manages = new java.util.HashMap<>();
+        return all.stream().filter(g -> manages.computeIfAbsent(g.scopeKind() + ":" + g.scopeId(),
+                k -> access.at(mine, admin, g.scopeKind(), g.scopeId()).contains(Permission.STAFF_MANAGE))).toList();
     }
 
     @GetMapping(path = "/admin/roles", version = "1")

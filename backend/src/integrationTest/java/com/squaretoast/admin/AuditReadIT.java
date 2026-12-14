@@ -126,13 +126,13 @@ class AuditReadIT {
 
     @Test
     void cursorPagesNewestFirst() {
-        Instant base = Instant.parse("2026-12-01T12:00:00Z");
+        Instant base = Instant.now().plusSeconds(3600).truncatedTo(java.time.temporal.ChronoUnit.SECONDS); // after the login events the setup writes
         List<UUID> made = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
             made.add(event(merchant, east, ownerUser.id(), "DISCOUNT_CHANGED", "discount", null, "{\"n\":" + i + "}",
                     base.plusSeconds(i)));
         }
-        JsonNode first = json(read(owner, "?limit=2"));
+        JsonNode first = json(read(owner, "?entityKind=discount&limit=2"));
         assertThat(ids(first)).containsExactly(made.get(4).toString(), made.get(3).toString());
         JsonNode e0 = first.get("events").get(0);
         assertThat(e0.get("action").asString()).isEqualTo("DISCOUNT_CHANGED");
@@ -145,9 +145,9 @@ class AuditReadIT {
         String next = first.get("next").asString();
         assertThat(next).isNotBlank();
 
-        JsonNode second = json(read(owner, "?limit=2&before=" + next));
+        JsonNode second = json(read(owner, "?entityKind=discount&limit=2&before=" + next));
         assertThat(ids(second)).containsExactly(made.get(2).toString(), made.get(1).toString());
-        JsonNode third = json(read(owner, "?limit=2&before=" + second.get("next").asString()));
+        JsonNode third = json(read(owner, "?entityKind=discount&limit=2&before=" + second.get("next").asString()));
         assertThat(ids(third)).containsExactly(made.get(0).toString());
         assertThat(third.get("next").isNull()).isTrue();
 

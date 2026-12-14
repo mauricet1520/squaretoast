@@ -198,11 +198,14 @@ function DiscountEditor({ ctx, id }: { ctx: Ctx; id: string }) {
   const [busy, setBusy] = useState(false);
   const items = useItems(ctx);
   const load = () => {
+    let live = true;
     setNote(null);
     ctx.api.request<Discount>('GET', `/admin/discounts/${enc(id)}`).then((d) => {
+      if (!live) return;
       setRule(d);
       setForm(formOf(d));
-    }, (e: unknown) => setNote({ kind: 'error', text: discountError(e) }));
+    }, (e: unknown) => live && setNote({ kind: 'error', text: discountError(e) }));
+    return () => { live = false; };
   };
   useEffect(load, [id]);
   if (rule === null || form === null) {
@@ -251,7 +254,7 @@ function DiscountEditor({ ctx, id }: { ctx: Ctx; id: string }) {
           {editable && <button type="submit" class="primary" disabled={'error' in built}>Save</button>}
         </fieldset>
       </form>
-      <Note note={note} onReload={load} />
+      <Note note={note} onReload={() => void load()} />
       {editable && <button type="button" class="danger" disabled={busy} onClick={archive}>Archive</button>}
     </>
   );

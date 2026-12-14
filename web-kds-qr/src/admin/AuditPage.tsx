@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { message, storeName, type Ctx } from './common';
 import { ENTITY_KINDS, actionText, actorText, auditPath, changes, type AuditFilters, type AuditPage as Page } from './audit';
 import { storesWith } from './nav';
@@ -23,8 +23,12 @@ export function AuditPage({ ctx }: { ctx: Ctx }) {
     ctx.api.request<Settings>('GET', '/admin/time-settings').then((s) => setZone(s.timezone), () => {});
   }, []);
 
+  // Bumped on every new search, so a Load more reply for an older search is dropped.
+  const search = useRef(0);
+
   useEffect(() => {
     let live = true;
+    search.current += 1;
     setPage(null);
     setError(null);
     ctx.api.request<Page>('GET', auditPath(applied, zone, null)).then((p) => live && setPage(p), (e: unknown) => live && setError(message(e)));
@@ -33,12 +37,14 @@ export function AuditPage({ ctx }: { ctx: Ctx }) {
 
   const more = async () => {
     if (page === null || page.next === null) return;
+    const mine = search.current;
     setBusy(true);
     try {
       const p = await ctx.api.request<Page>('GET', auditPath(applied, zone, page.next));
+      if (mine !== search.current) return;
       setPage({ events: [...page.events, ...p.events], next: p.next });
     } catch (e) {
-      setError(message(e));
+      if (mine === search.current) setError(message(e));
     } finally {
       setBusy(false);
     }

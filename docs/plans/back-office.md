@@ -1239,3 +1239,20 @@ Why: B12 (discounts), B1–B4 (roles and grants) and B3 (audit) exist as an API 
 5. Should reading the audit log write its own audit event? **Default: no.**
 6. A store-level `AUDIT_READ` sees only events at its stores, not business-level ones? **Default: yes.**
 7. Hide owner equity and active-management values in audit from readers without business-wide `STAFF_MANAGE` (the Staff page already shows them only to those)? **Default: yes.**
+
+### B19d as built (audit and security review 2026-12-14)
+- **New pages:** Discounts (list, add, edit, archive), Users and roles (grants per person, give and remove a role, reset sign-in codes for owners), and the Audit log (filters, Load more, before/after as text).
+- **New backend:** `GET /admin/role-grants`, `GET /admin/audit`, and `owner` on `GET /admin/session`. No migration.
+- **Test fixes after RED** (no assertion weakened):
+  - `AuditReadIT.cursorPagesNewestFirst`: the paging reads filter to discount events, and the test's events sit after the setup's login events, so only the test's own rows are counted.
+  - `nav.test`: two exact section lists grew to include the new Discounts and Users sections.
+- **Audit fixes:**
+  - A discount value typed differently but equal ("20.0", "5") is no change.
+  - The discount editor drops a reply for a rule it no longer shows.
+  - Load more drops a reply that belongs to an older search.
+- **Limits found while building:**
+  - A discount's schedule cannot be removed once set (the API keeps the old one when none is sent). The page says to archive and add a new discount.
+  - Archived discounts are not listed by the API, so they are not shown.
+  - The Audit page shows times in the business's zone when the reader may read time settings; otherwise it uses the first store's zone.
+- Security review: no findings. The audit query binds every value. Every read is filtered by the caller's business. The MFA setup link stays in page memory only.
+- Checked in a browser on the dev server with stubbed API replies: a discount edit sends only `{pctPpm}` with If-Match; your own account has no reset; the reset link shows once and is not stored; the audit log pages by cursor and shows HTML in the data as plain text. A run against a live backend is still to do.

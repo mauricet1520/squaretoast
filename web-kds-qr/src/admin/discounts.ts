@@ -152,13 +152,11 @@ export function discountPatch(d: Discount, f: DiscountForm): { patch: Record<str
   if (name === '') return { error: 'Enter a name' };
   if (name !== d.name) patch.name = name;
   if (!d.comp) {
-    const was = formOf(d);
-    if (f.value.trim() !== was.value) {
-      const v = valueBody(d.kind, f.value, d.currency ?? 'USD');
-      if ('error' in v) return v as { error: string };
-      for (const [k, val] of Object.entries(v)) {
-        if (k !== 'currency') patch[k] = val;
-      }
+    // Compared as parsed numbers, so "20.0" for 20% or "5" for 5.00 is no change.
+    const v = valueBody(d.kind, f.value, d.currency ?? 'USD');
+    if ('error' in v) return v as { error: string };
+    for (const [k, val] of Object.entries(v)) {
+      if (k !== 'currency' && val !== d[k as keyof Discount]) patch[k] = val;
     }
     if (f.needsApproval !== d.needsApproval) patch.needsApproval = f.needsApproval;
   }

@@ -1189,15 +1189,17 @@ Server error codes are left for a later backend slice.
 
 ## 24. B19d admin web: discounts, roles and the audit log (draft, pending approval)
 
-Why: B12 (discounts), B1–B4 (roles and grants) and B3 (audit) exist as an API only. An owner cannot add a happy-hour rule, give a manager a role, or see who changed a price without calling the API. Discounts need no backend change. Roles and the audit log each need one read the API does not have yet.
+Why: B12 (discounts), B1–B4 (roles and grants) and B3 (audit) exist as an API only. An owner cannot add a happy-hour rule, give a manager a role, or see who changed a price without calling the API. Discounts need no backend change. Roles and the audit log need small backend reads the API does not have yet.
 
 **Backend additions (RED IT first, no migration):**
 1. `GET /admin/role-grants` lists grants: `[{id, userId, roleId, role, scopeKind, scopeId}]`. A merchant-wide `STAFF_MANAGE` sees all; anyone else sees only grants at scopes where they hold `STAFF_MANAGE` (the same rule `GET /admin/users` uses). Today nothing returns existing grants, so the page could not show or revoke them.
 2. `GET /admin/audit?from=&to=&entityKind=&entityId=&actorUserId=&locationId=&before=<cursor>&limit=` returns events newest first: `{events: [{id, at, action, entityKind, entityId, locationId, actor: {kind, id, name}, approver: {id, name} | null, before, after, requestId}], next}`. Limit 1–200, default 50; the cursor is `(at, id)`.
    - Needs `AUDIT_READ`. A merchant-wide holder sees every event. A group or store holder sees only events whose `location_id` is in their scope; events with no store (business-level) are merchant-wide only.
    - Actor names come from `app_user`, `employee` or `device`, all in the caller's business.
-   - `before`/`after` are already redacted when written. Wage keys are also removed from the reply unless the caller has `WAGE_EDIT` where the event happened (see question 4).
+   - `before`/`after` are already redacted of secrets when written, but not of wages. The reply removes `wageCents` and `defaultWageCents` (written by `EMPLOYEE_JOB_ADDED`, `EMPLOYEE_JOB_CHANGED`, `JOB_CREATED`, `JOB_CHANGED`) unless the caller has `WAGE_EDIT` where the event happened (see question 4). `EMPLOYEE_CHANGED` also carries `ownerEquityBps` and `ownerActiveMgmt` (see question 7).
+   - Several staff and job events are written with no store, so they are merchant-wide only under the rule above.
    - Reading the audit log is not itself audited (see question 5).
+3. `GET /admin/session` gains `owner: boolean` (the caller holds the business-wide Owner role). Today the session lists only scopes and permissions, so the page cannot tell an owner from a group admin, who holds the same permissions. Reset MFA is owner-only and only an owner may give or remove Owner, so the page needs this to show those controls.
 
 **Screens (same bundle, `web-kds-qr/src/admin/`):**
 - **Discounts** (nav "Discounts", `MENU_EDIT`): list with search, and add or edit a rule:
@@ -1206,26 +1208,28 @@ Why: B12 (discounts), B1–B4 (roles and grants) and B3 (audit) exist as an API 
   - schedule: days plus start and end, in the store's time zone, end before start crosses midnight; empty means any time;
   - owner scope (business, group or store) on create only; kind, applies-to, comp and currency are fixed after create, as the API requires.
   - Edits send `If-Match` and only changed fields; 412 shows Reload. Archive with a confirm.
-  - Only callers with `MENU_EDIT` at the rule's owner scope see Edit and Archive.
-- **Users and roles** (nav "Users", `STAFF_MANAGE`): the users the caller may see, each with their grants (role at business, group or store).
+  - Only callers with `MENU_EDIT` at the rule's owner scope see Edit and Archive. The view has no edit flag, so the page works it out from the session grants and group members (`storesWith`); the list also returns rules the caller may only read.
+  - A comp forces percent 100%, applies to items, and needs approval; the page locks those fields when Comp is ticked.
+  - Create returns only `{id, version}`, so the page reloads the rule after saving. Archived rules are not listed by the API, so they are not shown.
+- **Users and roles** (nav "Users", `STAFF_MANAGE`): the users the caller may see, with a "disabled" badge, each with their grants (role at business, group or store, named from the existing locations and groups reads).
   - **Give a role:** pick a role and a scope. The page offers only roles whose permissions the caller holds at that scope, and Owner only to an owner, matching the server. 409 shows "already has this role".
   - **Remove a role** with a confirm. 409 on the last owner shows "a business needs at least one owner".
-  - **Reset MFA** (existing `POST /admin/users/{id}/mfa-reset`): confirm, then show the new setup link once with Copy, never stored.
+  - **Reset MFA** (existing `POST /admin/users/{id}/mfa-reset`, owner only, not on your own account): confirm, then show the new setup link once with Copy, never stored. 409 on your own account shows "use Re-enroll on your own account".
   - A read-only list of roles and their permissions.
 - **Audit log** (nav "Audit", `AUDIT_READ`): filters for dates (business time zone), store, kind of thing, and person; newest first with "Load more". Each row shows when, who (and approver), action in plain words, and what changed as a before/after list of fields. Values are shown as text only.
 
-**Errors:** bare statuses, one plain message each, as in B19c (409 archived or scope conflict, 412 Reload, 422 "check the values", 403 "you do not have rights for that").
+**Errors:** bare statuses, one plain message each, as in B19c: 400 "check the values"; 422 "an item or the currency does not fit this store"; 409 archived, already granted or last owner; 412 Reload; 428 "reload and try again"; 403 "you do not have rights for that".
 
 **Tests (Vitest + jsdom, RED first):**
-- `Discounts.test.percentSentAsPpmAmountAsCents`, `.editSendsOnlyChangedWithIfMatch`, `.fixedFieldsLockedAfterCreate`, `.compForcesFullAndApproval`, `.scheduleCrossesMidnight`, `.editHiddenWithoutMenuEditAtOwner`
-- `Users.test.offersOnlyRolesCallerHolds`, `.ownerOnlyOfferedToOwner`, `.lastOwnerShowsMessage`, `.mfaResetLinkShownOnceNotStored`
+- `Discounts.test.percentSentAsPpmAmountAsCents`, `.editSendsOnlyChangedWithIfMatch`, `.fixedFieldsLockedAfterCreate`, `.compForcesFullItemAndApproval`, `.scheduleCrossesMidnight`, `.editHiddenWithoutMenuEditAtOwner`
+- `Users.test.offersOnlyRolesCallerHolds`, `.ownerOnlyOfferedToOwner`, `.mfaResetOnlyForOwnerNotSelf`, `.lastOwnerShowsMessage`, `.mfaResetLinkShownOnceNotStored`
 - `Audit.test.loadMoreUsesCursor`, `.changedFieldsListed`, `.valuesRenderedAsText`
 - `nav.test`: Discounts, Users and Audit follow their permissions.
-- Backend: `RoleGrantsListIT.merchantManagerSeesAll`, `.storeManagerSeesOnlyTheirScopes`, `.otherMerchantNeverSeen`; `AuditReadIT.needsAuditRead`, `.storeReaderSeesOnlyTheirStores`, `.businessEventsMerchantWideOnly`, `.cursorPagesNewestFirst`, `.wageKeysHiddenWithoutWageEdit`, `.otherMerchantNeverSeen`
+- Backend: `RoleGrantsListIT.merchantManagerSeesAll`, `.storeManagerSeesOnlyTheirScopes`, `.otherMerchantNeverSeen`; `AuditReadIT.needsAuditRead`, `.storeReaderSeesOnlyTheirStores`, `.businessEventsMerchantWideOnly`, `.cursorPagesNewestFirst`, `.wageCentsAndDefaultWageCentsHiddenWithoutWageEdit`, `.otherMerchantNeverSeen`; `AdminSessionIT.ownerFlagOnlyForBusinessOwner`
 
 **Not in B19d:** inviting a new back-office login, disabling a login, and custom roles (no API for any of them; see questions 1–3); CSV export of the audit log.
 
-**Security:** both new endpoints are read-only and scoped to the caller's business. The MFA reset link is shown once and kept only in memory. `/security-review` runs at the end (roles and MFA reset).
+**Security:** the new endpoints are read-only and scoped to the caller's business. The MFA reset link is shown once and kept only in memory. `/security-review` runs at the end (roles and MFA reset).
 
 **Open questions (drafted defaults):**
 1. There is no API to invite a new back-office login (only the owner CLI and MFA reset make setup links). Add one in B19d, or a later slice? **Default: later slice.**
@@ -1234,3 +1238,4 @@ Why: B12 (discounts), B1–B4 (roles and grants) and B3 (audit) exist as an API 
 4. Hide wage values in audit before/after from readers without `WAGE_EDIT`? **Default: yes.**
 5. Should reading the audit log write its own audit event? **Default: no.**
 6. A store-level `AUDIT_READ` sees only events at its stores, not business-level ones? **Default: yes.**
+7. Hide owner equity and active-management values in audit from readers without business-wide `STAFF_MANAGE` (the Staff page already shows them only to those)? **Default: yes.**

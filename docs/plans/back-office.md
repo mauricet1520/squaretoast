@@ -1187,7 +1187,7 @@ Server error codes are left for a later backend slice.
   - On a fall-back day, an hour that happens twice takes the first one.
   - The dev server blocks Vite's inline styles under its CSP, so pages there look unstyled. The built bundle is styled.
 
-## 24. B19d admin web: discounts, roles and the audit log (draft, pending approval)
+## 24. B19d admin web: discounts, roles and the audit log (approved by the owner 2026-12-14 with the drafted defaults)
 
 Why: B12 (discounts), B1–B4 (roles and grants) and B3 (audit) exist as an API only. An owner cannot add a happy-hour rule, give a manager a role, or see who changed a price without calling the API. Discounts need no backend change. Roles and the audit log need small backend reads the API does not have yet.
 

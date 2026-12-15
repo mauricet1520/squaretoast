@@ -2,18 +2,21 @@
 // every call again, so nothing here is a security wall.
 
 export type Grant = { scopeKind: 'MERCHANT' | 'GROUP' | 'LOCATION'; scopeId: string; permissions: string[] };
-export type SectionKey = 'catalog' | 'prices' | 'publish' | 'staff' | 'jobs' | 'time' | 'tips' | 'sales';
+export type SectionKey = 'catalog' | 'prices' | 'discounts' | 'publish' | 'staff' | 'jobs' | 'users' | 'time' | 'tips' | 'sales' | 'audit';
 export type Section = { key: SectionKey; label: string; anyOf: string[] };
 
 export const SECTIONS: readonly Section[] = [
   { key: 'catalog', label: 'Menu items', anyOf: ['MENU_EDIT', 'PRICE_EDIT'] },
   { key: 'prices', label: 'Price levels', anyOf: ['PRICE_EDIT'] },
+  { key: 'discounts', label: 'Discounts', anyOf: ['MENU_EDIT'] },
   { key: 'publish', label: 'Publish', anyOf: ['MENU_PUBLISH'] },
   { key: 'staff', label: 'Staff', anyOf: ['STAFF_MANAGE'] },
   { key: 'jobs', label: 'Jobs', anyOf: ['STAFF_MANAGE'] },
+  { key: 'users', label: 'Users', anyOf: ['STAFF_MANAGE'] },
   { key: 'time', label: 'Time', anyOf: ['TIME_EDIT', 'REPORTS_LABOR'] },
   { key: 'tips', label: 'Tips', anyOf: ['TIPS_MANAGE', 'REPORTS_LABOR'] },
   { key: 'sales', label: 'Sales', anyOf: ['REPORTS_SALES'] },
+  { key: 'audit', label: 'Audit log', anyOf: ['AUDIT_READ'] },
 ];
 
 export function visibleSections(grants: readonly Grant[]): Section[] {

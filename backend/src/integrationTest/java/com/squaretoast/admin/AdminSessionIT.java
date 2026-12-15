@@ -212,4 +212,17 @@ class AdminSessionIT {
         JsonNode pending = AdminFixture.JSON.readTree(a.call("GET", "/admin/session", null, a.pending(pat)).body());
         assertThat(pending.get("grants").size()).as("no grants before the second step").isZero();
     }
+
+    /** B19d: owners alone reset MFA and hand out Owner, and a group admin holds the same permissions, so the session says which. */
+    @Test
+    void ownerFlagOnlyForBusinessOwner() {
+        User boss = a.user(a.db.sql("select merchant_id from app_user where id = ?").params(pat.id()).query(UUID.class).single());
+        UUID m = a.db.sql("select merchant_id from app_user where id = ?").params(pat.id()).query(UUID.class).single();
+        a.grant(boss, "OWNER", "MERCHANT", m);
+        a.grant(pat, "GROUP_ADMIN", "MERCHANT", m);
+        JsonNode bossMe = AdminFixture.JSON.readTree(a.call("GET", "/admin/session", null, a.session(boss)).body());
+        JsonNode patMe = AdminFixture.JSON.readTree(a.call("GET", "/admin/session", null, a.session(pat)).body());
+        assertThat(bossMe.get("owner").asBoolean()).isTrue();
+        assertThat(patMe.get("owner").asBoolean()).as("a business-wide group admin is not an owner").isFalse();
+    }
 }

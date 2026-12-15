@@ -4,9 +4,9 @@ import { ApiError } from '../shared/api';
 import type { Grant } from './nav';
 import { RateLimited, retryMessage, type AdminApi } from './session';
 
-export type Me = { email: string; displayName: string; pending: boolean; grants: Grant[] };
+export type Me = { userId: string; merchantId: string; email: string; displayName: string; pending: boolean; grants: Grant[]; owner: boolean };
 export type Store = { id: string; name: string; currency: string; timezone: string };
-export type Group = { id: string; locationIds: string[] };
+export type Group = { id: string; name?: string; locationIds: string[] };
 export type Ctx = { api: AdminApi; me: Me; stores: Store[]; groups: Group[]; go: (path: string) => void };
 
 export function message(e: unknown): string {

@@ -31,8 +31,9 @@ class AdminSessionController {
     /** B19: the grants let the admin web hide what the user cannot use; every call is still checked server-side. */
     record GrantView(ScopeKind scopeKind, UUID scopeId, Set<Permission> permissions) {}
 
+    /** {@code owner}: holds the business-wide Owner role (B19d), which a group admin with the same permissions does not. */
     record MeView(UUID userId, UUID merchantId, String email, String displayName, boolean pending, boolean mfaEnrolled,
-                  List<GrantView> grants) {}
+                  List<GrantView> grants, boolean owner) {}
 
     private final AdminSessions sessions;
     private final AdminAccess access;
@@ -61,7 +62,8 @@ class AdminSessionController {
         // A pending (password-only) session holds nothing until the second step.
         List<GrantView> grants = me.pending() ? List.of() : access.grants(admin.userId()).stream()
                 .map(g -> new GrantView(g.kind(), g.scopeId(), g.permissions())).toList();
-        return new MeView(me.userId(), me.merchantId(), me.email(), me.displayName(), me.pending(), me.mfaEnrolled(), grants);
+        return new MeView(me.userId(), me.merchantId(), me.email(), me.displayName(), me.pending(), me.mfaEnrolled(), grants,
+                !me.pending() && access.isOwner(admin));
     }
 
     @DeleteMapping(path = "/admin/session", version = "1")

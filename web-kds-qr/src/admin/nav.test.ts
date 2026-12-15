@@ -7,7 +7,7 @@ const g = (scopeKind: Grant['scopeKind'], scopeId: string, ...permissions: strin
 describe('AdminRoutes', () => {
   it('hidesNavForMissingPermission', () => {
     expect(visibleSections([g('LOCATION', 'east', 'REPORTS_SALES')]).map((s) => s.key)).toEqual(['sales']);
-    expect(visibleSections([g('MERCHANT', M, 'MENU_EDIT', 'MENU_PUBLISH')]).map((s) => s.key)).toEqual(['catalog', 'publish']);
+    expect(visibleSections([g('MERCHANT', M, 'MENU_EDIT', 'MENU_PUBLISH')]).map((s) => s.key)).toEqual(['catalog', 'discounts', 'publish']);
     expect(visibleSections([])).toEqual([]);
   });
 
@@ -24,7 +24,7 @@ describe('AdminRoutes', () => {
   });
 
   it('shows staff, jobs and price levels by permission', () => {
-    expect(visibleSections([g('LOCATION', 'east', 'STAFF_MANAGE')]).map((s) => s.key)).toEqual(['staff', 'jobs']);
+    expect(visibleSections([g('LOCATION', 'east', 'STAFF_MANAGE')]).map((s) => s.key)).toEqual(['staff', 'jobs', 'users']);
     expect(visibleSections([g('MERCHANT', M, 'PRICE_EDIT')]).map((s) => s.key)).toEqual(['catalog', 'prices']);
   });
 
@@ -50,3 +50,15 @@ describe('AdminRoutes', () => {
     expect(route('/admin/sales/x/y')).toEqual({ kind: 'notFound' });
   });
 });
+
+describe('B19d nav', () => {
+  it('shows discounts, users and audit by permission', () => {
+    const keys = (perms: string[]) => visibleSections([{ scopeKind: 'LOCATION', scopeId: 'east', permissions: perms }]).map((s) => s.key);
+    expect(keys(['MENU_EDIT'])).toContain('discounts');
+    expect(keys(['STAFF_MANAGE'])).toContain('users');
+    expect(keys(['AUDIT_READ'])).toEqual(['audit']);
+    expect(keys(['REPORTS_SALES'])).not.toContain('discounts');
+    expect(route('/admin/audit')).toEqual({ kind: 'section', key: 'audit' });
+  });
+});
+

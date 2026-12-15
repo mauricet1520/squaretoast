@@ -3,6 +3,8 @@ import { ApiError, store } from '../shared/api';
 import { formatCents } from '../shared/money';
 import { priceField, saveItem } from './catalog';
 import { Note, centsText, message, type Ctx, type Group, type Me, type NoteValue, type Store } from './common';
+import { AuditPage } from './AuditPage';
+import { DiscountsPage } from './DiscountsPage';
 import { JobsPage } from './JobsPage';
 import { route, storesWith, visibleSections, type SectionKey } from './nav';
 import { ItemPrices, PriceLevelsPage } from './PricesPage';
@@ -12,6 +14,7 @@ import { SetupPage } from './SetupPage';
 import { StaffPage } from './StaffPage';
 import { TimePage } from './TimePage';
 import { TipsPage } from './TipsPage';
+import { UsersPage } from './UsersPage';
 
 const api = new AdminApi((url, init) => window.fetch(url, init), store('session'));
 
@@ -161,6 +164,12 @@ function Shell({ ctx, path }: { ctx: Ctx; path: string }) {
     body = r.id ? <p>Page not found.</p> : <TimePage ctx={ctx} />;
   } else if (r.key === 'tips') {
     body = r.id ? <p>Page not found.</p> : <TipsPage ctx={ctx} />;
+  } else if (r.key === 'discounts') {
+    body = <DiscountsPage key={r.id ?? ''} ctx={ctx} id={r.id} />;
+  } else if (r.key === 'users') {
+    body = r.id ? <p>Page not found.</p> : <UsersPage ctx={ctx} />;
+  } else if (r.key === 'audit') {
+    body = r.id ? <p>Page not found.</p> : <AuditPage ctx={ctx} />;
   } else {
     body = <Sales ctx={ctx} />;
   }

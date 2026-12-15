@@ -186,7 +186,8 @@ class GuestOrders {
             UUID itemId = r.menuItemId();
             Integer qty = r.qty();
             List<UUID> optionIds = r.optionIds() == null ? List.of() : r.optionIds();
-            if (itemId == null || qty == null || qty < 1 || qty > MAX_QTY || optionIds.contains(null)
+            if (itemId == null || qty == null || qty < 1 || qty > MAX_QTY
+                    || optionIds.stream().anyMatch(Objects::isNull) // List.of().contains(null) throws
                     || new HashSet<>(optionIds).size() != optionIds.size()) {
                 throw new Refused("INVALID_ORDER");
             }

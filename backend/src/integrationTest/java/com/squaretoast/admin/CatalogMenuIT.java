@@ -251,6 +251,15 @@ class CatalogMenuIT {
     }
 
     @Test
+    void leavingOutHoursMeansAlwaysOpen() {
+        ObjectNode body = menuBody("MERCHANT", merchant, List.of("QR"));
+        body.remove("hours");
+        HttpResponse<String> r = create(ownerSession, body);
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(201);
+        assertThat(json(get(ownerSession, UUID.fromString(json(r).get("id").asString()))).get("hours")).isEmpty();
+    }
+
+    @Test
     void badHoursAre422() {
         List<String> bad = List.of(
                 "{\"hours\":[{\"days\":[\"MON\"],\"start\":\"11:00\",\"end\":\"11:00\"}]}",

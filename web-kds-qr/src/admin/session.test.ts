@@ -86,6 +86,24 @@ describe('Session', () => {
     expect(api.state).toBe('signedOut');
   });
 
+  it('a mistyped code stays on the code step, so the next try can work', async () => {
+    const f = fake([
+      { status: 200, body: { userId: 'u', merchantId: 'm', csrfToken: 'pending-csrf', mfaRequired: true, mfaEnrolled: true } },
+      { status: 401, body: { error: 'invalid_code' } },
+      { status: 200, body: { csrfToken: 'full-csrf' } },
+    ]);
+    const api = new AdminApi(f.fetchFn, f.store);
+    let signedOut = 0;
+    api.onSignedOut = () => signedOut++;
+    await api.login('a@b.co', 'pw');
+    await expect(api.verify('000000')).rejects.toMatchObject({ status: 401 });
+    expect(signedOut).toBe(0);
+    expect(api.state).toBe('mfa');
+    await api.verify('123456');
+    expect(f.sent[2]?.headers['X-CSRF-Token']).toBe('pending-csrf');
+    expect(api.state).toBe('signedIn');
+  });
+
   it('a wrong password does not count as losing a session', async () => {
     const f = fake([{ status: 401, body: { error: 'invalid_credentials' } }]);
     const api = new AdminApi(f.fetchFn, f.store);

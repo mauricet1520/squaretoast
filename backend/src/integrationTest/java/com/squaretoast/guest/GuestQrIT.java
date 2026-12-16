@@ -119,6 +119,13 @@ class GuestQrIT {
         return order;
     }
 
+    @Test
+    void orderLineMayLeaveOutItsOptions() {
+        HttpResponse<String> r = d.guestOrder(qr, "{\"orderId\":\"%s\",\"lines\":[{\"menuItemId\":\"%s\",\"qty\":1}]}"
+                .formatted(UUID.randomUUID(), burger));
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
+    }
+
     private UUID acceptedCheck() {
         UUID order = order(2, cheddar);
         assertThat(d.commit(pos.token(), order).statusCode()).isEqualTo(200);

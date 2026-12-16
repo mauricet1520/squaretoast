@@ -80,10 +80,6 @@ export class AdminApi {
     if (r.status === 429) {
       throw new RateLimited(Math.max(1, Number.parseInt(r.headers.get('Retry-After') ?? '', 10) || 1));
     }
-    // A 401 on the password step is just a wrong password; anywhere else the session is gone.
-    if (r.status === 401 && !(method === 'POST' && path === '/admin/session')) {
-      this.lost();
-    }
     if (!r.ok) {
       let code: string | null = null;
       try {
@@ -91,6 +87,11 @@ export class AdminApi {
         code = typeof parsed.error === 'string' ? parsed.error : null;
       } catch {
         // no JSON body
+      }
+      // A wrong password or a mistyped code can be tried again; any other 401 means the session is gone.
+      const retry = (path === '/admin/session' && method === 'POST') || (path === '/admin/session/mfa' && code === 'invalid_code');
+      if (r.status === 401 && !retry) {
+        this.lost();
       }
       throw new ApiError(r.status, code);
     }

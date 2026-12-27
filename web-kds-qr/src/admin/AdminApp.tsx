@@ -8,7 +8,7 @@ import { DiscountsPage } from './DiscountsPage';
 import { JobsPage } from './JobsPage';
 import { route, storesWith, visibleSections, type SectionKey } from './nav';
 import { ItemPrices, PriceLevelsPage } from './PricesPage';
-import { publishRows, salesRollupRows, salesRow, type PublishRow, type Run, type SalesReport } from './reports';
+import { publishRows, salesRollupRows, salesRow, shownReport, type PublishRow, type Run, type SalesReport } from './reports';
 import { AdminApi } from './session';
 import { SetupPage } from './SetupPage';
 import { StaffPage } from './StaffPage';
@@ -372,7 +372,8 @@ function Sales({ ctx }: { ctx: Ctx }) {
   const [picked, setPicked] = useState<Set<string>>(new Set(stores.map((s) => s.id)));
   const [from, setFrom] = useState(today(stores[0]?.timezone));
   const [to, setTo] = useState(today(stores[0]?.timezone));
-  const [report, setReport] = useState<SalesReport | null>(null);
+  const [loaded, setLoaded] = useState<SalesReport | null>(null);
+  const report = shownReport(loaded, from, to, picked);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -381,7 +382,7 @@ function Sales({ ctx }: { ctx: Ctx }) {
     setError(null);
     try {
       const q = new URLSearchParams({ locations: [...picked].join(','), from, to });
-      setReport(await ctx.api.request<SalesReport>('GET', `/admin/reports/sales?${q.toString()}`));
+      setLoaded(await ctx.api.request<SalesReport>('GET', `/admin/reports/sales?${q.toString()}`));
     } catch (e) {
       setError(e instanceof ApiError && e.status === 400 ? 'Pick at least one store and a range of 92 days or less.' : message(e));
     } finally {

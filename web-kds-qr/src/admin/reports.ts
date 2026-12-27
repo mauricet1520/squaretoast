@@ -35,6 +35,12 @@ export function salesRow(currency: string, t: Totals): SalesRow {
   };
 }
 
+/** The report, only while the dates and stores picked are the ones it was run for, so totals never sit under other dates. */
+export function shownReport(report: SalesReport | null, from: string, to: string, picked: ReadonlySet<string>): SalesReport | null {
+  if (report === null || report.from !== from || report.to !== to) return null;
+  return report.stores.length === picked.size && report.stores.every((s) => picked.has(s.locationId)) ? report : null;
+}
+
 export function salesRollupRows(report: SalesReport): SalesRow[] {
   return report.rollups.map((r) => salesRow(r.currency, r.total));
 }

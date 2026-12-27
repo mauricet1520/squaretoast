@@ -358,6 +358,13 @@ class TipPoolsController {
         if (now.isBefore(end)) {
             blockers.add("the day has not ended");
         }
+        // an unplaced punch may be a missing shift, and no shift can be added to the day once it is closed
+        db.sql("""
+                select distinct e.display_name, e.id from punch p join employee e on e.id = p.employee_id
+                where p.location_id = ? and p.needs_review and p.resolved_at is null and not p.applied and p.at >= ? and p.at < ?
+                order by e.display_name, e.id""")
+                .params(location, Timestamp.from(start), Timestamp.from(end)).query((rs, n) -> rs.getString(1)).list()
+                .forEach(name -> blockers.add(name + " has an offline punch to review"));
         Map<UUID, long[]> secondsAndWeight = new TreeMap<>(Comparator.comparing(UUID::toString));
         Map<UUID, String> names = new HashMap<>();
         for (Entry e : entries) {

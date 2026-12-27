@@ -787,7 +787,7 @@ Why: B10 gives real hours, and the FLSA pool rules already live in the database 
   - `GET /admin/tip-pools/preview?location=&date=` needs `TIPS_MANAGE` or `REPORTS_LABOR`. It returns tips, members, seconds, weights, shares, skipped people and warnings.
   - `POST /admin/tip-pools/close {location, date, policyId}` needs `TIPS_MANAGE`, runs the same code, stores it and sets `closed_at`. Audited. A `policyId` that is no longer current is 409, so the close matches what was previewed.
   - Close takes a lock on a `tip_pool_day(location_id, business_date)` row first and reads payments and entries in the same transaction. Two closes, or a close and a late tip or a time edit, never interleave.
-  - Close is 409 while the day has not ended, an entry touching the day is open or `needs_review`, or no member has a weight.
+  - Close is 409 while the day has not ended, an entry touching the day is open or `needs_review`, an unplaced offline punch from that day is unresolved, or no member has a weight.
   - Stored: `tip_pool` gains `merchant_id, policy_id, business_date, seq, tips_cents, currency, closed_by`, unique `(location_id, business_date, seq)`; `tip_pool_member` gains `seconds, weight, share_cents`; `tip_pool_payment(pool_id, payment_id, tip_cents)` snapshots each tip, so no tip is pooled twice.
   - One currency per pool (the store's); a payment in another currency is 409.
 - **After close:**

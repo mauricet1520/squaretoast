@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.squaretoast.admin.AdminFixture.Session;
 import com.squaretoast.admin.AdminFixture.User;
+import com.squaretoast.testsupport.DeviceFixture;
 import java.net.http.HttpResponse;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -314,5 +315,33 @@ class TipPoolIT {
         assertThat(tp.list(westGm, east, DAY, DAY).statusCode()).isEqualTo(404);
         assertThat(tp.preview(owner, east, "16-11-2026").statusCode()).isEqualTo(400);
         assertThat(tp.preview(sessionWith("GM", east), east, DAY).statusCode()).isEqualTo(200);
+    }
+
+    /** The shift behind an unplaced punch cannot be added once the day is closed, so the close waits for a manager. */
+    @Test
+    void closeRefusedWhileOfflinePunchUnresolved() {
+        UUID policy = tp.policyId(owner, east, policy("HOURS", server, 1));
+        work(pat, server, DAY + "T10:00", DAY + "T16:00");
+        tp.tip(east, DAY + "T12:00", 1000);
+        DeviceFixture d = new DeviceFixture(dataSource, port);
+        DeviceFixture.Device dev = d.enrolledDevice(east);
+        s.staffToken(dev.token(), s.pin(owner, sam));
+        a.db.sql("update staff_session set created_at = timestamptz '2026-11-01 00:00:00-05' where employee_id = ?").params(sam).update();
+        // one unplaced clock-out that day, and one the day before, which is no business of this day's close
+        for (java.time.Instant out : List.of(TimeApi.ny(DAY + "T15:00"), TimeApi.ny("2026-11-15T15:00"))) {
+            JsonNode r = ok(t.offline(dev.token(), UUID.randomUUID(), sam, "OUT", null, out, out), 200);
+            assertThat(r.get("applied").asBoolean()).isFalse();
+        }
+
+        assertThat(ok(tp.preview(owner, east, DAY), 200).get("warnings").valueStream().map(JsonNode::asString))
+                .containsExactly("Sam has an offline punch to review");
+        assertThat(tp.close(owner, east, DAY, policy).statusCode()).isEqualTo(409);
+
+        work(sam, server, DAY + "T09:00", DAY + "T15:00");
+        UUID punch = a.db.sql("select id from punch where employee_id = ? and at = ?")
+                .params(sam, java.sql.Timestamp.from(TimeApi.ny(DAY + "T15:00"))).query(UUID.class).single();
+        ok(a.call("POST", "/admin/punches/" + punch + "/resolve", "{\"reason\":\"shift added\"}", owner), 200);
+        assertThat(shares(ok(tp.close(owner, east, DAY, policy), 201)))
+                .containsOnly(Map.entry(pat.toString(), 500L), Map.entry(sam.toString(), 500L));
     }
 }
